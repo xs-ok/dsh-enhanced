@@ -14,7 +14,7 @@ import { scanSessionGroups, scanSessions } from './scan.js';
 import { readSessionFile } from './session.js';
 import { loadPathMap, resolveLocalPath } from './paths.js';
 import { mergeWorkspaceFiles } from './workspace.js';
-import { pruneArchiveEvents, syncArchiveState, writeArchiveEvents } from './archive.js';
+import { mergeArchivedIntoDocuments, pruneArchiveEvents, syncArchiveState, writeArchiveEvents, writeArchiveSnapshot } from './archive.js';
 import { mergeProjcacheTitles } from './projcache.js';
 import { syncConfigFiles } from './config.js';
 import { syncPluginList } from './pluginlist.js';
@@ -226,28 +226,21 @@ async function runSyncJsInner(deps) {
       prunedEvents = pruneArchiveEvents(archive.events, stillArchived);
       if (apply && prunedEvents.removed > 0) await writeArchiveEvents(stateDir, prunedEvents.events);
 
-      const released = new Set(archive.released);
-      // An active event must also release ids this machine no longer lists: the
-      // local document dropped them when the reader unarchived, and without this
-      // the union below would add them straight back from the shared document.
-      for (const [id, event] of Object.entries(prunedEvents.events ?? archive.events ?? {})) {
-        if (event?.state === 'active') released.add(id);
-      }
-      const effective = archive.archived;
-      for (const doc of [workspace.local, workspace.shared]) {
-        doc.global = doc.global ?? {};
-        const own = Array.isArray(doc.global.archivedSessionIds) ? doc.global.archivedSessionIds : [];
-        const merged = new Set([...own, ...effective].filter((id) => id && !released.has(id)));
-        doc.global.archivedSessionIds = [...merged].sort();
-      }
-      // What the merge actually produced for this machine decides whether the list
-      // changes: it covers both archive events and ids arriving via workspace.json.
-      const finalLocalArchived = new Set(workspace.local.global?.archivedSessionIds ?? []);
-      let mergedArchiveChanged = 0;
-      for (const id of finalLocalArchived) if (!archivedBefore.has(id)) mergedArchiveChanged += 1;
-      for (const id of archivedBefore) if (!finalLocalArchived.has(id)) mergedArchiveChanged += 1;
-      archive.changed = mergedArchiveChanged;
+      const mergedArchive = mergeArchivedIntoDocuments({
+        localDoc: workspace.local,
+        sharedDoc: workspace.shared,
+        archivedBefore,
+        archive,
+        events: prunedEvents.events ?? archive.events ?? {},
+      });
+      const finalLocalArchived = mergedArchive.finalLocal;
+      archive.changed = mergedArchive.changed;
       if (apply) {
+        // The snapshot must describe the set this machine ends the run with, not
+        // the one the archive step saw: ids that arrived through workspace.json
+        // would otherwise never be remembered, and a later unarchive would emit
+        // no event at all.
+        await writeArchiveSnapshot(stateDir, machineId, finalLocalArchived).catch(() => {});
         if (validWorkspaceDoc(workspace.local)) {
           await writeJson(path.join(dshHome, 'storages', 'workspace.json'), workspace.local);
         } else {

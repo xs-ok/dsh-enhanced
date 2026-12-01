@@ -131,6 +131,39 @@ export function applyArchiveEvents(archived, events) {
 }
 
 /**
+ * Fold the archive result into both workspace documents.
+ *
+ * Exported so the whole rule can be exercised without a running Harness: this is
+ * where "archived elsewhere" and "unarchived here" are decided.
+ *
+ * @returns the ids that were released and how many entries the local document
+ *   gained or lost compared with `archivedBefore`.
+ */
+export function mergeArchivedIntoDocuments(deps) {
+  const { localDoc, sharedDoc, archivedBefore, archive, events } = deps;
+  const released = new Set(archive?.released ?? []);
+  // An active event must also release ids this machine no longer lists: the local
+  // document dropped them when the reader unarchived, and without this the union
+  // below would add them straight back from the shared document.
+  for (const [id, event] of Object.entries(events ?? {})) {
+    if (event?.state === 'active') released.add(id);
+  }
+  const effective = Array.isArray(archive?.archived) ? archive.archived : [];
+  for (const doc of [localDoc, sharedDoc]) {
+    if (doc === null || doc === undefined) continue;
+    doc.global = doc.global ?? {};
+    const own = Array.isArray(doc.global.archivedSessionIds) ? doc.global.archivedSessionIds : [];
+    const merged = new Set([...own, ...effective].filter((id) => id && !released.has(id)));
+    doc.global.archivedSessionIds = [...merged].sort();
+  }
+  const finalLocal = new Set(localDoc?.global?.archivedSessionIds ?? []);
+  let changed = 0;
+  for (const id of finalLocal) if (!archivedBefore.has(id)) changed += 1;
+  for (const id of archivedBefore) if (!finalLocal.has(id)) changed += 1;
+  return { changed, released, finalLocal };
+}
+
+/**
  * Run the archive half of a sync.
  * @returns the effective archived list plus what changed.
  */
