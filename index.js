@@ -335,6 +335,26 @@ export function apply(ctx, config = {}) {
   const scheduler = installSyncScheduler(ctx, { paths, agents: ctx.get('agents') });
   ctx.effect(() => () => scheduler.dispose(), 'dsh-enhanced: sync scheduler');
 
+  // Archiving changes the shared state, so it asks for a sync like an idle edge
+  // does; autoRun keeps the cooldown and schedules the deferred retry.
+  ctx.effect(() => ctx.on('workspace/session-archived', () => { scheduler.trigger('archive'); }), 'dsh-enhanced: archive sync trigger');
+  ctx.effect(() => {
+    let timer = null;
+    const dispose = ctx.on('workspace/session-unarchiving', () => {
+      // This event fires before the archive flag is removed, so wait a moment
+      // before asking for a sync; the run reads the updated document.
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        scheduler.trigger('unarchive');
+      }, 1500);
+    });
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      if (typeof dispose === 'function') dispose();
+    };
+  }, 'dsh-enhanced: unarchive sync trigger');
+
   // Deleting a workspace drops every recycle-bin record it owned, immediately:
   // the workspace domain write that removes the record is the same commit the
   // sidebar sees. The lazy check in `listTrash` stays as a fallback for

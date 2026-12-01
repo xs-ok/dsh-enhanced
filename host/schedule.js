@@ -311,5 +311,9 @@ async function autoRun(reason) {
     watchers.clear();
   };
 
-  return { dispose, status, resume, subscribe };
+  // Any caller (idle, archive, …) goes through autoRun, so the cooldown and its
+  // deferred retry apply to every trigger alike.
+  const trigger = (reason) => { void autoRun(reason); };
+
+  return { dispose, status, resume, subscribe, trigger };
 }
