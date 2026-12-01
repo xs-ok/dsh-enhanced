@@ -87,12 +87,12 @@ if (-not $cleaned -and (Test-Path -LiteralPath $cookies)) {
   }
 }
 
-$pendingRoot = Join-Path (Join-Path $env:USERPROFILE '.dsh\dsh-enhanced') 'pending\profiles'
+$pendingRoot = Join-Path (Join-Path $env:USERPROFILE '.dsh\\dsh-enhanced') 'pending\\profiles'
 if (Test-Path -LiteralPath $pendingRoot) {
   Get-ChildItem -LiteralPath $pendingRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
     $src = Join-Path $_.FullName 'cordis.patch.yml'
     if (Test-Path -LiteralPath $src) {
-      $dst = Join-Path (Join-Path (Join-Path $env:USERPROFILE '.dsh\profiles') $_.Name) 'cordis.patch.yml'
+      $dst = Join-Path (Join-Path (Join-Path $env:USERPROFILE '.dsh\\profiles') $_.Name) 'cordis.patch.yml'
       try {
         if (Test-Path -LiteralPath $dst) { Copy-Item -LiteralPath $dst -Destination ($dst + '.bak') -Force }
         Copy-Item -LiteralPath $src -Destination $dst -Force

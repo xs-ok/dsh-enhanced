@@ -31,6 +31,7 @@ import { inspectOverride, overwriteCloud, overwriteLocal } from './host/overwrit
 import { moveCandidates, moveSession, readAllEvents } from './host/move.js';
 import { inspectSyncTarget, readSyncHistory, readSyncState, recordOverwrite, resolveSyncTarget, runSync } from './host/sync.js';
 import { installSyncScheduler } from './host/schedule.js';
+import { applyPendingConfig } from './host/engine/pending.js';
 import { appVersion, readEnvRecord, runEnvironmentCheck, writeEnvironmentReport, writeEnvRecord } from './host/envcheck.js';
 import { testConnection } from './host/webdav.js';
 import { pullMirror, pushMirror } from './host/mirror.js';
@@ -76,6 +77,21 @@ export function apply(ctx, config = {}) {
       );
     } catch {
       // Diagnostics only.
+    }
+  })();
+
+  // A config staged by an earlier sync is moved into place here, because a manual
+  // restart never runs the helper that normally does it.
+  void (async () => {
+    try {
+      const dshHome = path.dirname(paths.base);
+      const applied = await applyPendingConfig(dshHome);
+      if (applied > 0) {
+        await appendFile(path.join(paths.base, 'restart.log'), `${new Date().toISOString()} applied ${String(applied)} staged config file(s)
+`, 'utf8').catch(() => {});
+      }
+    } catch {
+      // Never block the plugin on a staged file.
     }
   })();
 

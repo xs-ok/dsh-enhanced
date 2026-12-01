@@ -154,6 +154,7 @@ export async function syncConfigFiles(deps) {
       const staged = path.join(stagingDir, ...rel.split('/'));
       await fsp.mkdir(path.dirname(staged), { recursive: true });
       await fsp.copyFile(entry.file, staged);
+      if (Number.isFinite(entry.mtime)) await fsp.utimes(staged, entry.mtime / 1000, entry.mtime / 1000).catch(() => {});
       details.push({ action: 'staged', rel, deltaMs: other === undefined ? null : Math.round(entry.mtime - other.mtime) });
       copied += 1;
       return;
@@ -202,8 +203,11 @@ export async function syncConfigFiles(deps) {
       skipped += 1;
       continue;
     }
+    // `entry` is this machine's copy, `other` is the share: a pull must copy the
+    // share's file, otherwise the "download" writes the local copy to itself and
+    // the pair never converges.
     if (entry.mtime > other.mtime) await push(rel, entry, other);
-    else await pull(rel, entry, other);
+    else await pull(rel, other, entry);
   }
   for (const [rel, entry] of shared) {
     if (local.has(rel)) continue;
