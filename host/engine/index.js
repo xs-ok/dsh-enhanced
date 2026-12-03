@@ -14,7 +14,14 @@ import { scanSessionGroups, scanSessions } from './scan.js';
 import { readSessionFile } from './session.js';
 import { loadPathMap, resolveLocalPath } from './paths.js';
 import { mergeWorkspaceFiles } from './workspace.js';
-import { mergeArchivedIntoDocuments, pruneArchiveEvents, syncArchiveState, writeArchiveEvents, writeArchiveSnapshot } from './archive.js';
+import {
+  mergeArchivedIntoDocuments,
+  pruneArchiveEvents,
+  readAllArchiveSnapshots,
+  syncArchiveState,
+  writeArchiveEvents,
+  writeArchiveSnapshot,
+} from './archive.js';
 import { mergeProjcacheTitles } from './projcache.js';
 import { syncConfigFiles } from './config.js';
 import { syncPluginList } from './pluginlist.js';
@@ -223,7 +230,8 @@ async function runSyncJsInner(deps) {
       for (const doc of [workspace.local, workspace.shared]) {
         for (const id of doc.global?.archivedSessionIds ?? []) stillArchived.add(id);
       }
-      prunedEvents = pruneArchiveEvents(archive.events, stillArchived);
+      const archiveSnapshots = await readAllArchiveSnapshots(stateDir);
+      prunedEvents = pruneArchiveEvents(archive.events, stillArchived, { snapshots: archiveSnapshots });
       if (apply && prunedEvents.removed > 0) await writeArchiveEvents(stateDir, prunedEvents.events);
 
       const mergedArchive = mergeArchivedIntoDocuments({

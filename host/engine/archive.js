@@ -89,16 +89,56 @@ export function mergeArchiveEvents(existing, incoming) {
   return merged;
 }
 
+/** Snapshot of every machine's last recorded archived set, for the pruner. */
+export async function readAllArchiveSnapshots(stateDir) {
+  const snapshots = [];
+  let names = [];
+  try {
+    names = await fsp.readdir(stateDir);
+  } catch {
+    return snapshots;
+  }
+  for (const name of names) {
+    if (!/^archive-.+\.json$/u.test(name)) continue;
+    if (name === 'archive-events.json') continue;
+    const doc = await readJson(path.join(stateDir, name), { ids: [] });
+    if (Array.isArray(doc?.ids)) snapshots.push(new Set(doc.ids));
+  }
+  return snapshots;
+}
+
 /**
- * Keep only events that still matter: an `archived` event states current intent
- * for every machine, while an `active` event stops mattering once no document
- * lists that session as archived. Without this the table grows forever.
+ * Keep only events that still matter.
+ *
+ * An event must survive until **every** machine has observed it: a machine that
+ * has not synced yet still holds the old set, and its next merge would undo the
+ * change if the intent were already gone. Snapshots are exactly that record —
+ * dropping an `active` event early is what let an unarchived session reappear.
+ *
+ * A grace window keeps recent intent even when snapshots look converged, so a
+ * machine that has never synced (no snapshot yet) still receives it.
  */
-export function pruneArchiveEvents(events, keepIds) {
+export function pruneArchiveEvents(events, keepIds, options = {}) {
+  const snapshots = Array.isArray(options.snapshots) ? options.snapshots : [];
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const graceMs = Math.max(0, Number(options.graceDays ?? 30)) * 24 * 60 * 60 * 1000;
   const kept = {};
   let removed = 0;
   for (const [id, event] of Object.entries(events)) {
-    if (event?.state === 'archived' || keepIds.has(id)) kept[id] = event;
+    const at = Date.parse(event?.at ?? '');
+    const fresh = !Number.isFinite(at) || now - at < graceMs;
+    // With no snapshots at all we cannot prove every machine has seen it, so the
+    // event stays; otherwise old intents would vanish before a new machine synced.
+    const unknownMachines = snapshots.length === 0;
+    let keep;
+    if (event?.state === 'archived') {
+      const learned = !unknownMachines && snapshots.every((snapshot) => snapshot.has(id));
+      keep = fresh || !learned;
+    } else {
+      const stillHeld = unknownMachines || keepIds.has(id) || snapshots.some((snapshot) => snapshot.has(id));
+      keep = fresh || stillHeld;
+    }
+    if (keep) kept[id] = event;
     else removed += 1;
   }
   return { events: kept, removed };
