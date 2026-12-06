@@ -58,6 +58,7 @@ export async function mergeWorkspaceDocuments(localDoc, sharedDoc, options = {})
     resolvePath = (value) => value,
     isDirectory = () => false,
     tombstones = new Set(),
+    orderFrom = 'local',
     stateDir = null,
     machineId = null,
     apply = true,
@@ -203,10 +204,15 @@ export async function mergeWorkspaceDocuments(localDoc, sharedDoc, options = {})
     if (Number(doc.unit.version) > unitVersion) unitVersion = Number(doc.unit.version);
   }
 
+  // The grid order is the one field the merge cannot union: pick the side that
+  // was written last, so reordering on one machine reaches the other. Callers
+  // pass \`orderFrom\` after comparing file stamps.
   const preferredOrder = (() => {
     const fromLocal = Array.isArray(localDoc?.global?.workspaceIds) ? localDoc.global.workspaceIds : [];
     const fromShared = Array.isArray(sharedDoc?.global?.workspaceIds) ? sharedDoc.global.workspaceIds : [];
-    return fromLocal.length > 0 ? fromLocal : fromShared;
+    const primary = orderFrom === 'shared' ? fromShared : fromLocal;
+    const fallback = orderFrom === 'shared' ? fromLocal : fromShared;
+    return primary.length > 0 ? primary : fallback;
   })();
   const orderOf = (workspaces) => {
     const present = Object.keys(workspaces);
@@ -245,11 +251,45 @@ export async function mergeWorkspaceDocuments(localDoc, sharedDoc, options = {})
 /** Read both files, merge, and return the two documents plus the missing folders. */
 export async function mergeWorkspaceFiles(deps) {
   const { localFile, sharedFile, ...rest } = deps;
+  // Last writer wins for the grid order; a second of slack absorbs copy skew.
+  const stampOf = async (file) => {
+    try {
+      return (await fsp.stat(file)).mtimeMs;
+    } catch {
+      return -1;
+    }
+  };
+  const [localStamp, sharedStamp] = await Promise.all([stampOf(localFile), stampOf(sharedFile)]);
+  let orderFrom = sharedStamp > localStamp + 1000 ? 'shared' : 'local';
   const localRead = await readJson(localFile);
   const sharedRead = await readJson(sharedFile);
+
+  // File stamps alone cannot tell "this side reordered" from "this side merely
+  // wrote a session row". Remember the order this machine applied last run: only
+  // the side that actually changed it gets to decide.
+  const orderState = rest.stateDir !== null && rest.stateDir !== undefined && rest.machineId
+    ? path.join(rest.stateDir, `workspace-order-${rest.machineId}.json`)
+    : null;
+  if (orderState !== null) {
+    const previous = (await readJson(orderState)).doc;
+    const lastIds = Array.isArray(previous?.ids) ? previous.ids : null;
+    const idsOf = (doc) => (Array.isArray(doc?.global?.workspaceIds) ? doc.global.workspaceIds : []);
+    const same = (a, b) => a.length === b.length && a.every((value, index) => value === b[index]);
+    if (lastIds !== null && lastIds.length > 0) {
+      const localChanged = !same(idsOf(localRead.doc), lastIds);
+      const sharedChanged = !same(idsOf(sharedRead.doc), lastIds);
+      if (sharedChanged && !localChanged) orderFrom = 'shared';
+      else if (localChanged && !sharedChanged) orderFrom = 'local';
+    }
+  }
   if (!localRead.valid || !sharedRead.valid) {
     return { skipped: 'workspace.json 无效或正在写入，本次不合并', missing: [] };
   }
   if (localRead.doc === null && sharedRead.doc === null) return { skipped: '两侧都没有 workspace.json', missing: [] };
-  return await mergeWorkspaceDocuments(localRead.doc, sharedRead.doc, rest);
+  const merged = await mergeWorkspaceDocuments(localRead.doc, sharedRead.doc, { ...rest, orderFrom });
+  if (orderState !== null && merged?.local !== undefined) {
+    const ids = Array.isArray(merged.local?.global?.workspaceIds) ? merged.local.global.workspaceIds : [];
+    await writeJsonAtomic(orderState, { version: 1, ids, updatedAt: new Date().toISOString() }).catch(() => {});
+  }
+  return merged;
 }
