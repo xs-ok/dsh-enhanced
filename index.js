@@ -388,6 +388,9 @@ export function apply(ctx, config = {}) {
   ctx.connection.fetch.register({
     path: ROUTE_PATH,
     methods: ['POST'],
+    // DSH 0.3 requires the body mode: without it the request body is not buffered
+    // and request.json() throws, which surfaced as "请求体不是合法的 JSON".
+    requestBody: 'buffered',
     fetch: async (request) => {
       let body;
       try {

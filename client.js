@@ -2943,8 +2943,17 @@ const displayName = (value) => {
         const holder = markerRef.current;
         if (holder === null) return undefined;
         const ownRow = holder.parentElement;
-        const dock = ownRow === null ? null : ownRow.parentElement;
-        if (dock === null) return undefined;
+        const hasBox = (element) => {
+          if (element === null || element === undefined) return false;
+          const box = element.getBoundingClientRect();
+          return box.width > 0 || box.height > 0;
+        };
+        // DSH 0.3 wraps list-slot output in item roots, so the marker's parent is no
+        // longer guaranteed to be the row; climb to the first ancestor with a box.
+        let anchorRow = holder;
+        while (anchorRow !== null && anchorRow !== document.body && !hasBox(anchorRow)) anchorRow = anchorRow.parentElement;
+        if (anchorRow === document.body) anchorRow = null;
+        const dock = anchorRow === null ? null : anchorRow.parentElement;
 
         const node = document.createElement('div');
         node.className = 'dshe-sync-inline';
@@ -3006,17 +3015,28 @@ const displayName = (value) => {
 
         // The last foreign row of the dock is the status line; our own row keeps
         // its normal place, so the shipped text never moves.
+        const boxOf = (element) => {
+          if (element === null || element === undefined) return null;
+          const box = element.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 ? box : null;
+        };
         const measure = () => {
           if (!node.isConnected) return;
-          const rows = Array.from(dock.children).filter((child) => child !== ownRow);
-          const anchor = rows.length > 0 ? rows[rows.length - 1] : dock;
-          const rect = anchor.getBoundingClientRect();
-          if (rect.width === 0 || rect.height === 0) return;
+          let rect = null;
+          if (dock !== null) {
+            const rows = Array.from(dock.children).filter((child) => child !== ownRow && boxOf(child) !== null);
+            rect = rows.length > 0 ? boxOf(rows[rows.length - 1]) : null;
+          }
+          if (rect === null) rect = boxOf(anchorRow);
+          if (rect === null) rect = boxOf(dock);
           const width = node.offsetWidth;
           const height = node.offsetHeight;
           const right = Math.max(12, window.innerWidth - 16);
           const left = Math.max(12, right - width);
-          const top = Math.max(0, rect.top + (rect.height - height) / 2);
+          // A missing rectangle must not hide the line: pin it to the bottom-right.
+          const top = rect === null
+            ? Math.max(12, window.innerHeight - height - 16)
+            : Math.max(0, rect.top + (rect.height - height) / 2);
           node.style.left = Math.round(left) + 'px';
           node.style.top = Math.round(top) + 'px';
         };
@@ -3031,7 +3051,7 @@ const displayName = (value) => {
         let observer = null;
         if (typeof ResizeObserver === 'function') {
           observer = new ResizeObserver(() => { measure(); });
-          observer.observe(dock);
+          observer.observe(dock ?? anchorRow ?? document.body);
         }
         return () => {
           window.cancelAnimationFrame(frame);
@@ -3043,7 +3063,12 @@ const displayName = (value) => {
       }, [show, live]);
 
       if (!show) return null;
-      return h('span', { ref: markerRef, style: { display: 'none' } });
+      // Laid out but invisible: a display:none marker gives every ancestor a zero
+      // rectangle, which is exactly what broke the measurement in DSH 0.3.
+      return h('span', {
+        ref: markerRef,
+        style: { position: 'absolute', width: 0, height: 0, overflow: 'hidden', visibility: 'hidden', pointerEvents: 'none' },
+      });
     }
 
     /** Environment check result, including the "export report" path. */
