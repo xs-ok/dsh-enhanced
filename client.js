@@ -1463,6 +1463,74 @@ window.__ModuleLoader__.load({
       return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock}`;
     }
 
+// Grid view state lives in this browser's localStorage. The host asks
+// for it at sync time and hands back the merged copy to persist.
+const VIEW_STORAGE_KEY = 'dsh.workspace.view.v5';
+
+const viewStorage = () => {
+  try {
+    const raw = window.localStorage.getItem(VIEW_STORAGE_KEY);
+    if (raw === null || raw === '') return null;
+    const parsed = JSON.parse(raw);
+    return parsed !== null && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+const viewContainer = (stored) => stored?.state ?? stored?.data ?? stored ?? null;
+
+function readViewState() {
+  const container = viewContainer(viewStorage());
+  if (container === null || typeof container !== 'object') return null;
+  const view = {};
+  if (typeof container.groupBy === 'string') view.groupBy = container.groupBy;
+  if (typeof container.orderBy === 'string') view.orderBy = container.orderBy;
+  if (typeof container.archivedFilter === 'string') view.archivedFilter = container.archivedFilter;
+  if (container.groupExpansion !== null && typeof container.groupExpansion === 'object') {
+    const expansion = {};
+    for (const [key, value] of Object.entries(container.groupExpansion)) {
+      if (typeof value === 'boolean') expansion[key] = value;
+    }
+    view.groupExpansion = expansion;
+  }
+  return view;
+}
+
+/** Persist the merged view; returns true when the stored copy changed. */
+function writeViewState(view) {
+  if (view === null || typeof view !== 'object') return false;
+  const stored = viewStorage();
+  const container = viewContainer(stored);
+  if (stored === null || container === null || typeof container !== 'object') return false;
+  let changed = false;
+  for (const key of ['groupBy', 'orderBy', 'archivedFilter']) {
+    if (typeof view[key] !== 'string') continue;
+    if (container[key] !== view[key]) {
+      container[key] = view[key];
+      changed = true;
+    }
+  }
+  if (view.groupExpansion !== null && typeof view.groupExpansion === 'object') {
+    const expansion = {};
+    for (const [key, value] of Object.entries(view.groupExpansion)) {
+      if (typeof value === 'boolean') expansion[key] = value;
+    }
+    if (JSON.stringify(container.groupExpansion ?? {}) !== JSON.stringify(expansion)) {
+      container.groupExpansion = expansion;
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  try {
+    window.localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(stored));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+
 /** Width class for a match stamp: 1 = 今日/昨日/周X, 2 = MM-DD, 3 = YYYY-MM-DD. */
 function timeTier(text) {
   if (typeof text !== 'string' || text === '') return 1;
@@ -3516,73 +3584,6 @@ const displayName = (value) => {
             query,
           });
         };
-        // Grid view state lives in this browser's localStorage. The host asks
-        // for it at sync time and hands back the merged copy to persist.
-        const VIEW_STORAGE_KEY = 'dsh.workspace.view.v5';
-
-        const viewStorage = () => {
-          try {
-            const raw = window.localStorage.getItem(VIEW_STORAGE_KEY);
-            if (raw === null || raw === '') return null;
-            const parsed = JSON.parse(raw);
-            return parsed !== null && typeof parsed === 'object' ? parsed : null;
-          } catch {
-            return null;
-          }
-        };
-
-        const viewContainer = (stored) => stored?.state ?? stored?.data ?? stored ?? null;
-
-        function readViewState() {
-          const container = viewContainer(viewStorage());
-          if (container === null || typeof container !== 'object') return null;
-          const view = {};
-          if (typeof container.groupBy === 'string') view.groupBy = container.groupBy;
-          if (typeof container.orderBy === 'string') view.orderBy = container.orderBy;
-          if (typeof container.archivedFilter === 'string') view.archivedFilter = container.archivedFilter;
-          if (container.groupExpansion !== null && typeof container.groupExpansion === 'object') {
-            const expansion = {};
-            for (const [key, value] of Object.entries(container.groupExpansion)) {
-              if (typeof value === 'boolean') expansion[key] = value;
-            }
-            view.groupExpansion = expansion;
-          }
-          return view;
-        }
-
-        /** Persist the merged view; returns true when the stored copy changed. */
-        function writeViewState(view) {
-          if (view === null || typeof view !== 'object') return false;
-          const stored = viewStorage();
-          const container = viewContainer(stored);
-          if (stored === null || container === null || typeof container !== 'object') return false;
-          let changed = false;
-          for (const key of ['groupBy', 'orderBy', 'archivedFilter']) {
-            if (typeof view[key] !== 'string') continue;
-            if (container[key] !== view[key]) {
-              container[key] = view[key];
-              changed = true;
-            }
-          }
-          if (view.groupExpansion !== null && typeof view.groupExpansion === 'object') {
-            const expansion = {};
-            for (const [key, value] of Object.entries(view.groupExpansion)) {
-              if (typeof value === 'boolean') expansion[key] = value;
-            }
-            if (JSON.stringify(container.groupExpansion ?? {}) !== JSON.stringify(expansion)) {
-              container.groupExpansion = expansion;
-              changed = true;
-            }
-          }
-          if (!changed) return false;
-          try {
-            window.localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(stored));
-            return true;
-          } catch {
-            return false;
-          }
-        }
-
         runtime.rpc = async (action, payload, signal) => {
           const url = new URL('api/dsh-enhanced/rpc', document.baseURI);
           const response = await fetch(url, {
