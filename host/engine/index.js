@@ -27,6 +27,7 @@ import { syncConfigFiles } from './config.js';
 import { syncPluginList } from './pluginlist.js';
 import { syncAttachments } from './attachments.js';
 import { pruneOldGenerations } from './prune.js';
+import { syncViewState } from './view.js';
 
 async function readJson(file, fallback) {
   try {
@@ -109,6 +110,7 @@ async function runSyncJsInner(deps) {
     pruneNow = false,
     now = Date.now(),
     failPhase,
+    view = null,
   } = deps;
 
   const startedAt = new Date(now).toISOString();
@@ -156,6 +158,7 @@ async function runSyncJsInner(deps) {
   let config = { copied: 0, skipped: 0, invalid: [], details: [] };
   let attachments = { pushed: 0, pulled: 0, skipped: 0 };
   let prunedEvents = { removed: 0 };
+  let viewSync = { uploaded: 0, changed: 0, view: null };
 
   try {
     const mappings = await loadPathMap(syncDir, machineId);
@@ -262,6 +265,14 @@ async function runSyncJsInner(deps) {
       }
     }
 
+    viewSync = await step('view', () => syncViewState({
+      stateDir,
+      machineId,
+      view,
+      apply,
+      now,
+    }));
+
     projcache = await step('titles', () => mergeProjcacheTitles({
       localDir: path.join(dshHome, 'storages', 'session_projcache', 'sessions'),
       sharedDir: path.join(sharedConfig, 'storages', 'session_projcache', 'sessions'),
@@ -315,6 +326,8 @@ async function runSyncJsInner(deps) {
       blankGuard: { skipped: sessions.blankGuard?.skipped ?? 0, repaired: (sessions.blankGuard?.repaired ?? 0) + (sessions.blankRepaired ?? 0) },
       plugins: pluginList.count,
       archive: { released: archive.released.length, archived: archive.archived.length, changed: archive.changed ?? 0, eventsPruned: prunedEvents.removed },
+    view: { uploaded: viewSync.uploaded, changed: viewSync.changed, view: viewSync.view },
+      view: { uploaded: viewSync.uploaded, changed: viewSync.changed, view: viewSync.view },
       missing: { sessions: sessions.missing ?? 0, groups: missingGroups.length },
       paths: { created: sessions.created ?? 0, failed: sessions.missing ?? 0 },
     };
@@ -350,6 +363,7 @@ async function runSyncJsInner(deps) {
     blankGuard: { skipped: sessions.blankGuard?.skipped ?? 0, repaired: (sessions.blankGuard?.repaired ?? 0) + (sessions.blankRepaired ?? 0) },
     plugins: pluginList.count,
     archive: { released: archive.released.length, archived: archive.archived.length, changed: archive.changed ?? 0, eventsPruned: prunedEvents.removed },
+    view: { uploaded: viewSync.uploaded, changed: viewSync.changed, view: viewSync.view },
     missing: { sessions: sessions.missing ?? 0, groups: missingGroups.length },
     paths: { created: sessions.created ?? 0, failed: sessions.missing ?? 0 },
   };

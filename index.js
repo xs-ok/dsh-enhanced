@@ -99,6 +99,24 @@ export function apply(ctx, config = {}) {
   // know the reader sent something and the finished-sync line may go away.
   let userMessageSeq = 0;
   const watchWaiters = new Set();
+
+  // View state (grid options and group expansion) lives in the browser; the host
+  // can only ask a connected client for it. Both rounds reuse the waiters above.
+  let viewRequestSeq = 0;
+  let pendingViewRequest = null;
+  let pendingViewApply = null;
+  const viewSnapshotWaiters = new Map();
+  const viewApplyWaiters = new Map();
+
+  const wakeWatchWaiters = () => {
+    for (const wake of [...watchWaiters]) {
+      try {
+        wake();
+      } catch {
+        // A broken waiter must not affect the others.
+      }
+    }
+  };
   try {
     ctx.effect(() => ctx.on('session/event', (session, event) => {
       if (event?.type !== 'user/message') return;
@@ -115,6 +133,54 @@ export function apply(ctx, config = {}) {
   } catch {
     // Without the event the line simply clears on the next sync instead.
   }
+
+  /** Ask the connected page for its current view snapshot (null without one). */
+  const requestViewFromClient = (timeoutMs = 900) => {
+    if (watchWaiters.size === 0) return Promise.resolve(null);
+    const id = `view-request-${String(++viewRequestSeq)}`;
+    pendingViewRequest = { id };
+    wakeWatchWaiters();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        viewSnapshotWaiters.delete(id);
+        if (pendingViewRequest?.id === id) {
+          pendingViewRequest = null;
+          wakeWatchWaiters();
+        }
+        resolve(null);
+      }, timeoutMs);
+      viewSnapshotWaiters.set(id, (view) => {
+        clearTimeout(timer);
+        viewSnapshotWaiters.delete(id);
+        pendingViewRequest = null;
+        resolve(view);
+      });
+    });
+  };
+
+  /** Hand the merged view to the page so it can persist it before a restart. */
+  const applyViewToClient = (view, timeoutMs = 1200) => {
+    if (watchWaiters.size === 0 || view === null || typeof view !== 'object') return Promise.resolve(false);
+    const id = `view-apply-${String(++viewRequestSeq)}`;
+    pendingViewApply = { id, view };
+    wakeWatchWaiters();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        viewApplyWaiters.delete(id);
+        if (pendingViewApply?.id === id) {
+          pendingViewApply = null;
+          wakeWatchWaiters();
+        }
+        resolve(false);
+      }, timeoutMs);
+      viewApplyWaiters.set(id, () => {
+        clearTimeout(timer);
+        viewApplyWaiters.delete(id);
+        pendingViewApply = null;
+        resolve(true);
+      });
+    });
+  };
 
   const dependencies = (settings) => ({
     paths,
@@ -192,7 +258,13 @@ export function apply(ctx, config = {}) {
           const live = typeof ctx.get('agents')?.list === 'function'
             ? ctx.get('agents').list().filter((agent) => agent?.status === 'running').length
             : 0;
-          return { auto: scheduler.status(), running: live, userSeq: userMessageSeq };
+          return {
+            auto: scheduler.status(),
+            running: live,
+            userSeq: userMessageSeq,
+            viewRequest: pendingViewRequest,
+            viewApply: pendingViewApply,
+          };
         };
         return await new Promise((resolve) => {
           let settled = false;
@@ -210,6 +282,21 @@ export function apply(ctx, config = {}) {
           watchWaiters.add(finish);
           signal?.addEventListener?.('abort', finish, { once: true });
         });
+      }
+      case 'view.snapshot': {
+        const id = typeof request?.id === 'string' ? request.id : '';
+        const waiter = viewSnapshotWaiters.get(id);
+        if (waiter === undefined) return { ok: false };
+        const view = request?.view !== null && typeof request?.view === 'object' ? request.view : null;
+        waiter(view);
+        return { ok: true };
+      }
+      case 'view.applied': {
+        const id = typeof request?.id === 'string' ? request.id : '';
+        const waiter = viewApplyWaiters.get(id);
+        if (waiter === undefined) return { ok: false };
+        waiter();
+        return { ok: true };
       }
       case 'sync.auto': {
         const live = typeof ctx.get('agents')?.list === 'function'
@@ -229,7 +316,11 @@ export function apply(ctx, config = {}) {
           }
         }
         const settings = await readSettings(paths);
-        return runSync({ paths, settings, agents: ctx.get('agents'), registry: ctx.workspaceRegistry }, { probe: action === 'sync.probe' });
+        const view = request?.view !== null && typeof request?.view === 'object' ? request.view : null;
+        return runSync(
+          { paths, settings, agents: ctx.get('agents'), registry: ctx.workspaceRegistry },
+          { probe: action === 'sync.probe', view },
+        );
       }
       case 'sync.history': {
         const settings = await readSettings(paths);
@@ -348,7 +439,12 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  const scheduler = installSyncScheduler(ctx, { paths, agents: ctx.get('agents') });
+  const scheduler = installSyncScheduler(ctx, {
+    paths,
+    agents: ctx.get('agents'),
+    requestView: () => requestViewFromClient(),
+    applyView: (view) => applyViewToClient(view),
+  });
   ctx.effect(() => () => scheduler.dispose(), 'dsh-enhanced: sync scheduler');
 
   // Archiving changes the shared state, so it asks for a sync like an idle edge

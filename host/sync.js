@@ -206,6 +206,8 @@ function logLines(summary, transport, titleMap = new Map()) {
     : `配置附件：更新配置 ${counts(configCopied)} 个、附件 ${counts(attachCopied)} 个`,
   (summary.configDetails ?? []).map((item) => `${item.action === 'push' ? '上云' : '下载'}：${item.rel}`));
   push(`工作区：本机 ${counts(localGroups)} 个、云端 ${counts(sharedGroups)} 个${titles > 0 ? `，对齐会话标题 ${counts(titles)} 个` : ''}`);
+  const viewChanged = Number(summary.view?.changed) || 0;
+  if (viewChanged > 0) push(`视图状态：同步带来 ${counts(viewChanged)} 项变化（重启应用后生效）`);
   push(prunedLocal === 0 && prunedCloud === 0 && prunedKept === 0
     ? '失效清理：无需清理'
     : `失效清理：移入隔离区 ${counts(prunedLocal)} 个、云端删除 ${counts(prunedCloud)} 个、保留 ${counts(prunedKept)} 个`,
@@ -387,6 +389,7 @@ async function runSyncInner(deps, options, startedAt) {
       apply: !probe,
       now: startedAt,
       skipAttachments: settings.syncSkipAttachments === true,
+      view: options.view ?? null,
     });
   } catch (error) {
     summary = {

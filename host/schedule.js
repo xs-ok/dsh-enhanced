@@ -45,7 +45,7 @@ function localStamp(date) {
  * @returns disposer that clears every timer and listener.
  */
 export function installSyncScheduler(ctx, deps) {
-  const { paths, agents } = deps;
+  const { paths, agents, requestView, applyView } = deps;
   // One small trace file makes "why did it not run" answerable without a debugger.
   // It is trimmed to the newest 500 lines so it can stay on permanently.
   const traceFile = path.join(paths.base, 'scheduler.log');
@@ -123,9 +123,16 @@ async function restartForNewSessions(record, context) {
   const pulled = Number(record?.summary?.sessions?.pulled) || Number(record?.summary?.sessions?.created) || 0;
   const repaired = Number(record?.summary?.blankGuard?.repaired) || 0;
   const archiveChanged = Number(record?.summary?.archive?.changed) || 0;
-  // A repaired shard or a share-side archive change alters the list just like a
-  // new session does.
-  if (pulled <= 0 && repaired <= 0 && archiveChanged <= 0) return false;
+  const viewChanged = Number(record?.summary?.view?.changed) || 0;
+  // A repaired shard, a share-side archive change or a share-side view change
+  // alters the list just like a new session does.
+  if (pulled <= 0 && repaired <= 0 && archiveChanged <= 0 && viewChanged <= 0) return false;
+  // A view change only takes effect after the page persisted it; a restart
+  // without that acknowledgement would lose the update.
+  if (viewChanged > 0 && context.viewReady !== true) {
+    trace('restart skipped: view change not applied to the page yet');
+    return false;
+  }
   const { paths, settings, agents } = context;
   const busy = (agents?.list?.() ?? []).some((agent) => agent?.status === 'running');
   if (busy) {
@@ -151,7 +158,7 @@ async function restartForNewSessions(record, context) {
   } catch {
     // A missing marker only means the next run may restart sooner.
   }
-  trace(`restarting for ${String(pulled)} pulled / ${String(repaired)} repaired / ${String(archiveChanged)} archive`);
+  trace(`restarting for ${String(pulled)} pulled / ${String(repaired)} repaired / ${String(archiveChanged)} archive / ${String(viewChanged)} view`);
   await restartApplication(paths);
   return true;
 }
@@ -194,12 +201,25 @@ async function autoRun(reason) {
     running = true;
     notifyWatchers();
     trace(`autoRun ${reason}: start`);
+    let view = null;
+    if (typeof requestView === 'function') {
+      try {
+        view = await requestView();
+      } catch {
+        view = null;
+      }
+    }
     try {
-      const record = await runSync({ paths, settings, agents }, { probe: false });
+      const record = await runSync({ paths, settings, agents }, { probe: false, view });
       if (record.ok === true) {
         failures = 0;
         note(`${reason}: ok in ${String(record.durationMs)} ms`, 'info');
-        await restartForNewSessions(record, { paths, settings, agents }).catch(() => {});
+        const viewChanged = Number(record?.summary?.view?.changed) || 0;
+        let viewReady = true;
+        if (viewChanged > 0 && typeof applyView === 'function') {
+          viewReady = (await applyView(record.summary.view.view).catch(() => false)) === true;
+        }
+        await restartForNewSessions(record, { paths, settings, agents, viewReady }).catch(() => {});
       } else {
         failures += 1;
         paused = failures >= FAILURE_LIMIT;
