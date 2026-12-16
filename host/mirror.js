@@ -163,6 +163,15 @@ export async function pullMirrorFast(deps, signal) {
     }
     const size = Number(info?.size) || 0;
     const hash = typeof info?.hash === 'string' ? info.hash : '';
+    // An unchanged size and authored timestamp already identify the file; hashing
+    // 232 MB every run was the second half of the 3-second floor. A rare change
+    // that keeps both is caught by the periodic full scan.
+    const authoredMtime = Number(info?.mtime) > 0 ? Number(info.mtime) : 0;
+    if (local !== undefined && local.size === size && authoredMtime > 0
+      && Math.abs(authoredMtime - local.mtimeMs) <= MTIME_TOLERANCE_MS) {
+      skipped += 1;
+      continue;
+    }
     if (local !== undefined && local.size === size && hash !== '') {
       try {
         if (sha256(await fsp.readFile(target)) === hash) {

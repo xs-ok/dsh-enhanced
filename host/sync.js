@@ -352,13 +352,15 @@ async function runSyncInner(deps, options, startedAt) {
   let pulled = null;
   if (!probe && target.mode === 'webdav') {
     try {
-      // The manifest is a complete index of the share, so the common case needs one
-      // GET instead of a PROPFIND tour. A full scan runs when the manifest is
-      // missing and after the freshness window, catching outside changes.
+      // The manifest is a complete index of the share, so a normal run needs one
+      // GET instead of a PROPFIND tour. A full tour is only a fallback: when the
+      // manifest is missing, and once every 8 hours to catch changes made outside
+      // the plugin.
       const scanFile = path.join(paths.base, 'mirror-scan.json');
       const scan = await readJson(scanFile, { lastFullScan: 0 });
-      const fresh = Number(scan?.lastFullScan) > 0 && Date.now() - Number(scan.lastFullScan) < 30 * 60 * 1000;
-      pulled = fresh ? await pullMirrorFast({ settings, paths }) : null;
+      const lastFull = Number(scan?.lastFullScan) || 0;
+      const fullDue = lastFull <= 0 || Date.now() - lastFull >= 8 * 60 * 60 * 1000;
+      pulled = fullDue ? null : await pullMirrorFast({ settings, paths });
       if (pulled === null) {
         pulled = await pullMirror({ settings, paths });
         await writeJson(scanFile, { lastFullScan: Date.now() }).catch(() => {});
@@ -419,7 +421,9 @@ async function runSyncInner(deps, options, startedAt) {
   let pushed = null;
   if (!probe && summary.ok !== false && target.mode === 'webdav') {
     try {
-      pushed = await pushMirror({ settings, paths, useManifestIndex: pulled?.fast === true });
+      // The manifest index is always usable when present; a full pull no longer
+      // forces a second PROPFIND tour during push.
+      pushed = await pushMirror({ settings, paths, useManifestIndex: true });
     } catch (error) {
       pushed = { ok: false, error: String(error?.message ?? error) };
     }
