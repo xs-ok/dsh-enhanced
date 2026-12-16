@@ -67,6 +67,22 @@ export function unflattenView(entries) {
   return view;
 }
 
+/** Canonical signature of the merged values, ignoring timestamps. */
+function viewSignature(entries) {
+  const keys = Object.keys(entries ?? {}).sort();
+  return JSON.stringify(keys.map((key) => [key, entries[key]?.value]));
+}
+
+/** Whether two flattened maps hold exactly the same keys and values. */
+function sameMap(a, b) {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
 /**
  * Sync the view state for one run.
  * @param deps.stateDir - shared `config/sync-state` directory.
@@ -116,13 +132,28 @@ export async function syncViewState(deps) {
     if (local[key] !== entry?.value) changed += 1;
   }
 
+  const mergedSig = viewSignature(merged);
+  // The same merged view may already have been handed to this machine, with
+  // the client coming back unchanged (for example, because the app restored
+  // its own persisted copy). Reporting it again makes the client apply and
+  // restart forever, so wait for a local or a merged value to change.
+  const localSameAsSnapshot = sameMap(local, snapshot);
+  const attempted = snapshotDoc?.attempted;
+  const suppressed = changed > 0 && attempted?.sig === mergedSig && localSameAsSnapshot;
+  if (suppressed) changed = 0;
+
+  let nextAttempted;
+  if (suppressed) nextAttempted = attempted;
+  else if (changed > 0) nextAttempted = { sig: mergedSig, at };
+  else nextAttempted = null;
+
   if (apply) {
     const sharedText = `${JSON.stringify({ version: 1, entries: merged }, null, 2)}\n`;
     const previousText = `${JSON.stringify({ version: 1, entries: shared }, null, 2)}\n`;
     if (sharedText !== previousText) await writeJson(sharedFile, { version: 1, entries: merged });
     // The snapshot is what this machine had, so the next run compares against
     // reality instead of repeatedly treating an unapplied target as a change.
-    await writeJson(snapshotFile, { version: 1, values: local });
+    await writeJson(snapshotFile, { version: 1, values: local, attempted: nextAttempted });
   }
 
   return { uploaded, changed, view: changed > 0 ? unflattenView(merged) : null };

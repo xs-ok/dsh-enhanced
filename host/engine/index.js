@@ -326,7 +326,6 @@ async function runSyncJsInner(deps) {
       blankGuard: { skipped: sessions.blankGuard?.skipped ?? 0, repaired: (sessions.blankGuard?.repaired ?? 0) + (sessions.blankRepaired ?? 0) },
       plugins: pluginList.count,
       archive: { released: archive.released.length, archived: archive.archived.length, changed: archive.changed ?? 0, eventsPruned: prunedEvents.removed },
-    view: { uploaded: viewSync.uploaded, changed: viewSync.changed, view: viewSync.view },
       view: { uploaded: viewSync.uploaded, changed: viewSync.changed, view: viewSync.view },
       missing: { sessions: sessions.missing ?? 0, groups: missingGroups.length },
       paths: { created: sessions.created ?? 0, failed: sessions.missing ?? 0 },

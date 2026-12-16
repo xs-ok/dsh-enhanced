@@ -1512,12 +1512,22 @@ function writeViewState(view) {
     }
   }
   if (view.groupExpansion !== null && typeof view.groupExpansion === 'object') {
-    const expansion = {};
+    const current = container.groupExpansion !== null && typeof container.groupExpansion === 'object'
+      ? container.groupExpansion
+      : {};
+    const merged = { ...current };
+    let touched = false;
     for (const [key, value] of Object.entries(view.groupExpansion)) {
-      if (typeof value === 'boolean') expansion[key] = value;
+      if (typeof value !== 'boolean') continue;
+      if (merged[key] !== value) {
+        merged[key] = value;
+        touched = true;
+      }
     }
-    if (JSON.stringify(container.groupExpansion ?? {}) !== JSON.stringify(expansion)) {
-      container.groupExpansion = expansion;
+    // Keep keys the shared file does not mention: they are still at their
+    // baseline, and replacing the map would make those groups expand again.
+    if (touched) {
+      container.groupExpansion = merged;
       changed = true;
     }
   }
