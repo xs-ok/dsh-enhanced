@@ -737,10 +737,16 @@ window.__ModuleLoader__.load({
             const repaired = Number(data?.summary?.blankGuard?.repaired) || 0;
             const archiveChanged = Number(data?.summary?.archive?.changed) || 0;
             const viewChanged = Number(data?.summary?.view?.changed) || 0;
+            // A reload rehydrates the workspace store from localStorage at once;
+            // waiting for the app restart let the still-running store flush its
+            // old in-memory state over the freshly written values.
             if (viewChanged > 0 && data?.summary?.view?.view !== null && data?.summary?.view?.view !== undefined) {
-              writeViewState(data.summary.view.view);
+              if (writeViewState(data.summary.view.view)) {
+                window.location.reload();
+                return;
+              }
             }
-            if (pulled > 0 || repaired > 0 || archiveChanged > 0 || viewChanged > 0) store.restartSoon('restart.reason.sync');
+            if (pulled > 0 || repaired > 0 || archiveChanged > 0) store.restartSoon('restart.reason.sync');
           } catch (error) {
             store.set({ sync: { ...store.get().sync, busy: false } });
             console.warn('[dsh-enhanced] startup sync failed:', error);
@@ -1030,8 +1036,13 @@ window.__ModuleLoader__.load({
                 void runtime.rpc('view.snapshot', { id: data.viewRequest.id, view: readViewState() }).catch(() => {});
               }
               if (data?.viewApply?.id !== undefined) {
-                writeViewState(data.viewApply.view);
-                void runtime.rpc('view.applied', { id: data.viewApply.id }).catch(() => {});
+                const wrote = writeViewState(data.viewApply.view);
+                void runtime
+                  .rpc('view.applied', { id: data.viewApply.id })
+                  .catch(() => {})
+                  .finally(() => {
+                    if (wrote) window.location.reload();
+                  });
               }
               // A new user message (in any session) is the send signal the host sees.
               if (Number.isFinite(data?.userSeq)) {
@@ -1092,9 +1103,12 @@ window.__ModuleLoader__.load({
             const archiveChanged = Number(data?.summary?.archive?.changed) || 0;
             const viewChanged = Number(data?.summary?.view?.changed) || 0;
             if (viewChanged > 0 && data?.summary?.view?.view !== null && data?.summary?.view?.view !== undefined) {
-              writeViewState(data.summary.view.view);
+              if (writeViewState(data.summary.view.view)) {
+                window.location.reload();
+                return;
+              }
             }
-            if (pulled > 0 || repaired > 0 || archiveChanged > 0 || viewChanged > 0) {
+            if (pulled > 0 || repaired > 0 || archiveChanged > 0) {
               store.restartSoon('restart.reason.sync');
             }
           } catch (error) {
