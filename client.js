@@ -650,6 +650,7 @@ window.__ModuleLoader__.load({
   }
 
   let restartCountdownTimer = null;
+  let pendingConfigRestartSig = null;
 
   const store = {
         get: () => state,
@@ -705,7 +706,13 @@ window.__ModuleLoader__.load({
             console.warn('[dsh-enhanced] initial state failed:', error);
           }
           // Launch-time catch-up: runs regardless of the automatic sync switch.
-          window.setTimeout(() => { void store.startupSync(); }, 2000);
+          // A reload that carries a pending app restart skips it: the data is
+          // already synced, and restarting soon would cut the run short.
+          if (consumePendingRestart()) {
+            window.setTimeout(() => { store.restartSoon('restart.reason.sync'); }, 800);
+          } else {
+            window.setTimeout(() => { void store.startupSync(); }, 2000);
+          }
           // Follow the automatic sync only; the manual one has its own notice.
           // The call waits until the run flips, so there is no polling timer.
           void store.watchSyncState();
@@ -737,16 +744,20 @@ window.__ModuleLoader__.load({
             const repaired = Number(data?.summary?.blankGuard?.repaired) || 0;
             const archiveChanged = Number(data?.summary?.archive?.changed) || 0;
             const viewChanged = Number(data?.summary?.view?.changed) || 0;
+            const configChanged = checkConfigRestart(data?.summary);
+            const otherRestart = pulled > 0 || repaired > 0 || archiveChanged > 0 || configChanged;
             // A reload rehydrates the workspace store from localStorage at once;
             // waiting for the app restart let the still-running store flush its
-            // old in-memory state over the freshly written values.
+            // old in-memory state over the freshly written values. When another
+            // reason also needs an app restart, carry it across the reload.
             if (viewChanged > 0 && data?.summary?.view?.view !== null && data?.summary?.view?.view !== undefined) {
               if (writeViewState(data.summary.view.view)) {
+                if (otherRestart) markPendingRestart();
                 window.location.reload();
                 return;
               }
             }
-            if (pulled > 0 || repaired > 0 || archiveChanged > 0) store.restartSoon('restart.reason.sync');
+            if (otherRestart) store.restartSoon('restart.reason.sync');
           } catch (error) {
             store.set({ sync: { ...store.get().sync, busy: false } });
             console.warn('[dsh-enhanced] startup sync failed:', error);
@@ -1102,13 +1113,16 @@ window.__ModuleLoader__.load({
             const repaired = Number(data?.summary?.blankGuard?.repaired) || 0;
             const archiveChanged = Number(data?.summary?.archive?.changed) || 0;
             const viewChanged = Number(data?.summary?.view?.changed) || 0;
+            const configChanged = checkConfigRestart(data?.summary);
+            const otherRestart = pulled > 0 || repaired > 0 || archiveChanged > 0 || configChanged;
             if (viewChanged > 0 && data?.summary?.view?.view !== null && data?.summary?.view?.view !== undefined) {
               if (writeViewState(data.summary.view.view)) {
+                if (otherRestart) markPendingRestart();
                 window.location.reload();
                 return;
               }
             }
-            if (pulled > 0 || repaired > 0 || archiveChanged > 0) {
+            if (otherRestart) {
               store.restartSoon('restart.reason.sync');
             }
           } catch (error) {
@@ -1143,7 +1157,11 @@ window.__ModuleLoader__.load({
         /** Restart the app so a structural change becomes visible. */
         restartApp() {
           window.setTimeout(() => {
+            const remembered = pendingConfigRestartSig !== null;
+            rememberConfigRestart();
+            pendingConfigRestartSig = null;
             void runtime.rpc('app.restart').catch((error) => {
+              if (remembered) forgetConfigRestart();
               const message = String(error?.message ?? error);
               // The host refuses while a turn is running; say so instead of
               // looking like the button did nothing.
@@ -1512,6 +1530,74 @@ function readViewState() {
 }
 
 /** Persist the merged view; returns true when the stored copy changed. */
+const PENDING_RESTART_KEY = 'dsh-enhanced.pending-app-restart';
+const CONFIG_RESTART_KEY = 'dsh-enhanced.config-restart-seen';
+const CONFIG_RESTART_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Whether a config change still needs a restart (deduped per signature). */
+function checkConfigRestart(summary) {
+  pendingConfigRestartSig = null;
+  const details = Array.isArray(summary?.configDetails) ? summary.configDetails : [];
+  const items = details.filter((item) => item?.action === 'pull' || item?.action === 'staged');
+  if (items.length === 0) {
+    try {
+      window.localStorage.removeItem(CONFIG_RESTART_KEY);
+    } catch {
+      // Storage unavailable: nothing to dedupe.
+    }
+    return false;
+  }
+  const signature = JSON.stringify(items.map((item) => [item?.rel ?? '', item?.action ?? '']).sort());
+  try {
+    const raw = window.localStorage.getItem(CONFIG_RESTART_KEY);
+    const seen = raw === null ? null : JSON.parse(raw);
+    if (seen !== null && seen.sig === signature && Date.now() - Number(seen.at ?? 0) < CONFIG_RESTART_TTL_MS) {
+      return false;
+    }
+  } catch {
+    // Storage unavailable: still allow one restart.
+  }
+  pendingConfigRestartSig = signature;
+  return true;
+}
+
+function rememberConfigRestart() {
+  if (pendingConfigRestartSig === null) return;
+  try {
+    window.localStorage.setItem(CONFIG_RESTART_KEY, JSON.stringify({ sig: pendingConfigRestartSig, at: Date.now() }));
+  } catch {
+    // Storage unavailable: still allow one restart.
+  }
+}
+
+function forgetConfigRestart() {
+  try {
+    window.localStorage.removeItem(CONFIG_RESTART_KEY);
+  } catch {
+    // Storage unavailable: nothing to forget.
+  }
+}
+
+function markPendingRestart() {
+  try {
+    window.localStorage.setItem(PENDING_RESTART_KEY, String(Date.now()));
+  } catch {
+    // Storage unavailable: the reload still applies the view.
+  }
+}
+
+function consumePendingRestart() {
+  try {
+    const raw = window.localStorage.getItem(PENDING_RESTART_KEY);
+    if (raw === null) return false;
+    window.localStorage.removeItem(PENDING_RESTART_KEY);
+    const at = Number(raw);
+    return Number.isFinite(at) && Date.now() - at < 2 * 60 * 1000;
+  } catch {
+    return false;
+  }
+}
+
 function writeViewState(view) {
   if (view === null || typeof view !== 'object') return false;
   const stored = viewStorage();

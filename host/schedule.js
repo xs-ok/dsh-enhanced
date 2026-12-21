@@ -119,21 +119,55 @@ export function installSyncScheduler(ctx, deps) {
  * Restart so newly synced sessions become visible, but only when nobody is
  * working and the last automatic restart was long enough ago.
  */
+const CONFIG_RESTART_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Signature of the config pulls that need an app restart, or null when none do. */
+function configRestartSignature(record) {
+  const details = Array.isArray(record?.summary?.configDetails) ? record.summary.configDetails : [];
+  const items = details.filter((item) => item?.action === 'pull' || item?.action === 'staged');
+  if (items.length === 0) return null;
+  return JSON.stringify(items.map((item) => [item?.rel ?? '', item?.action ?? '']).sort());
+}
+
+/**
+ * Restart so newly synced sessions or configuration become visible, but only
+ * when nobody is working and the last automatic restart was long enough ago.
+ * A config change that already triggered a restart is not repeated for the
+ * same signature, so a staging failure cannot turn into a restart loop.
+ */
 async function restartForNewSessions(record, context) {
   const pulled = Number(record?.summary?.sessions?.pulled) || Number(record?.summary?.sessions?.created) || 0;
   const repaired = Number(record?.summary?.blankGuard?.repaired) || 0;
   const archiveChanged = Number(record?.summary?.archive?.changed) || 0;
   const viewChanged = Number(record?.summary?.view?.changed) || 0;
-  // A repaired shard, a share-side archive change or a share-side view change
-  // alters the list just like a new session does.
-  if (pulled <= 0 && repaired <= 0 && archiveChanged <= 0 && viewChanged <= 0) return false;
+  const { paths, settings, agents } = context;
+  const configSig = configRestartSignature(record);
+  const configSeenFile = path.join(paths.base, 'config-restart-seen.json');
+  let configChanged = configSig !== null;
+  if (configSig !== null) {
+    let seen = null;
+    try {
+      seen = JSON.parse(await fsp.readFile(configSeenFile, 'utf8'));
+    } catch {
+      seen = null;
+    }
+    if (seen?.sig === configSig && Date.now() - Number(seen?.at ?? 0) < CONFIG_RESTART_TTL_MS) {
+      configChanged = false;
+    }
+  } else {
+    await fsp.rm(configSeenFile, { force: true }).catch(() => {});
+  }
+  const otherChanged = pulled > 0 || repaired > 0 || archiveChanged > 0 || configChanged;
+  // A repaired shard, a share-side archive change, a pulled config or a view
+  // change alters what this machine shows, like a new session does.
+  if (!otherChanged && viewChanged <= 0) return false;
   // A view change only takes effect after the page persisted it; a restart
-  // without that acknowledgement would lose the update.
-  if (viewChanged > 0 && context.viewReady !== true) {
+  // without that acknowledgement would lose the update. A restart needed for
+  // other reasons still proceeds.
+  if (viewChanged > 0 && context.viewReady !== true && !otherChanged) {
     trace('restart skipped: view change not applied to the page yet');
     return false;
   }
-  const { paths, settings, agents } = context;
   const busy = (agents?.list?.() ?? []).some((agent) => agent?.status === 'running');
   if (busy) {
     trace(`restart skipped: a session is running (${String(pulled)} new)`);
@@ -155,10 +189,13 @@ async function restartForNewSessions(record, context) {
   }
   try {
     await fsp.writeFile(marker, JSON.stringify({ at: Date.now(), pulled }), 'utf8');
+    if (configChanged && configSig !== null) {
+      await fsp.writeFile(configSeenFile, JSON.stringify({ sig: configSig, at: Date.now() }), 'utf8');
+    }
   } catch {
     // A missing marker only means the next run may restart sooner.
   }
-  trace(`restarting for ${String(pulled)} pulled / ${String(repaired)} repaired / ${String(archiveChanged)} archive / ${String(viewChanged)} view`);
+  trace(`restarting for ${String(pulled)} pulled / ${String(repaired)} repaired / ${String(archiveChanged)} archive / ${String(viewChanged)} view / ${String(configChanged ? 1 : 0)} config`);
   await restartApplication(paths);
   return true;
 }
