@@ -173,7 +173,7 @@ export function sessionBadgeCounts(transport, summary) {
 }
 
 /** Human-readable summary lines for the settings page. */
-function logLines(summary, transport, titleMap = new Map()) {
+function logLines(summary, transport, titleMap = new Map(), viewSyncEnabled = false) {
   const counts = (value) => String(Number(value) || 0);
   const pushed = Number(summary.sessions?.pushed) || 0;
   const pulled = Number(summary.sessions?.pulled) || 0;
@@ -206,8 +206,14 @@ function logLines(summary, transport, titleMap = new Map()) {
     : `配置附件：更新配置 ${counts(configCopied)} 个、附件 ${counts(attachCopied)} 个`,
   (summary.configDetails ?? []).map((item) => `${item.action === 'push' ? '上云' : '下载'}：${item.rel}`));
   push(`工作区：本机 ${counts(localGroups)} 个、云端 ${counts(sharedGroups)} 个${titles > 0 ? `，对齐会话标题 ${counts(titles)} 个` : ''}`);
-  const viewChanged = Number(summary.view?.changed) || 0;
-  if (viewChanged > 0) push(`视图状态：同步带来 ${counts(viewChanged)} 项变化（重启应用后生效）`);
+  if (viewSyncEnabled) {
+    const viewUploaded = Number(summary.view?.uploaded) || 0;
+    const viewChanged = Number(summary.view?.changed) || 0;
+    const parts = [];
+    if (viewChanged > 0) parts.push('拉取');
+    if (viewUploaded > 0) parts.push('上传');
+    push(`视图设置：${parts.length > 0 ? parts.join('、') : '无'}`);
+  }
   push(prunedLocal === 0 && prunedCloud === 0 && prunedKept === 0
     ? '失效清理：无需清理'
     : `失效清理：移入隔离区 ${counts(prunedLocal)} 个、云端删除 ${counts(prunedCloud)} 个、保留 ${counts(prunedKept)} 个`,
@@ -433,7 +439,7 @@ async function runSyncInner(deps, options, startedAt) {
 
   const transport = !probe && target.mode === 'webdav' ? { pulled, pushed } : null;
   const titles = await readTitles(target.syncDir).catch(() => new Map());
-  const logOutput = logLines(summary, transport, titles);
+  const logOutput = logLines(summary, transport, titles, settings.syncViewEnabled === true);
   // The tooltip must explain exactly the number shown, so the list and the count
   // come from the same source: transport files when there is a transport, else
   // the session ids of the engine phase.
