@@ -45,7 +45,7 @@ function localStamp(date) {
  * @returns disposer that clears every timer and listener.
  */
 export function installSyncScheduler(ctx, deps) {
-  const { paths, agents, requestView, applyView, requestRefresh } = deps;
+  const { paths, agents, requestView, applyView } = deps;
   // One small trace file makes "why did it not run" answerable without a debugger.
   // It is trimmed to the newest 500 lines so it can stay on permanently.
   const traceFile = path.join(paths.base, 'scheduler.log');
@@ -139,6 +139,8 @@ async function planRestart(record, context) {
   const pulled = Number(record?.summary?.sessions?.pulled) || Number(record?.summary?.sessions?.created) || 0;
   const repaired = Number(record?.summary?.blankGuard?.repaired) || 0;
   const archiveChanged = Number(record?.summary?.archive?.changed) || 0;
+  const viewChanged = Number(record?.summary?.view?.changed) || 0;
+  const workspaceOrderChanged = Number(record?.summary?.workspace?.orderChanged) || 0;
   const { paths, settings, agents } = context;
   const configSig = configRestartSignature(record);
   const configSeenFile = path.join(paths.base, 'config-restart-seen.json');
@@ -156,9 +158,10 @@ async function planRestart(record, context) {
   } else {
     await fsp.rm(configSeenFile, { force: true }).catch(() => {});
   }
-  // Only config, archive and blank-shard repairs need a real app restart;
-  // pulled sessions and view changes are refreshed by reloading the page.
-  if (repaired <= 0 && archiveChanged <= 0 && !configChanged) return null;
+  // Any visible structural change is applied by restarting the app; the page
+  // is never reloaded on its own.
+  if (pulled <= 0 && repaired <= 0 && archiveChanged <= 0 && viewChanged <= 0
+    && workspaceOrderChanged <= 0 && !configChanged) return null;
   const busy = (agents?.list?.() ?? []).some((agent) => agent?.status === 'running');
   if (busy) {
     trace(`restart skipped: a session is running (${String(pulled)} new)`);
@@ -178,7 +181,7 @@ async function planRestart(record, context) {
     trace(`restart skipped: only ${String(Math.round((Date.now() - last) / 1000))}s since the last one`);
     return null;
   }
-  return { pulled, repaired, archiveChanged, configChanged, configSig, configSeenFile, marker };
+  return { pulled, repaired, archiveChanged, viewChanged, workspaceOrderChanged, configChanged, configSig, configSeenFile, marker };
 }
 
 async function applyRestart(plan, context) {
@@ -197,7 +200,7 @@ async function applyRestart(plan, context) {
   } catch {
     // A missing marker only means the next run may restart sooner.
   }
-  trace(`restarting for ${String(plan.pulled)} pulled / ${String(plan.repaired)} repaired / ${String(plan.archiveChanged)} archive / ${String(plan.configChanged ? 1 : 0)} config`);
+  trace(`restarting for ${String(plan.pulled)} pulled / ${String(plan.repaired)} repaired / ${String(plan.archiveChanged)} archive / ${String(plan.viewChanged)} view / ${String(plan.workspaceOrderChanged)} order / ${String(plan.configChanged ? 1 : 0)} config`);
   await restartApplication(paths);
   return true;
 }
@@ -255,19 +258,10 @@ async function autoRun(reason) {
         note(`${reason}: ok in ${String(record.durationMs)} ms`, 'info');
         const viewChanged = Number(record?.summary?.view?.changed) || 0;
         const plan = await planRestart(record, { paths, settings, agents }).catch(() => null);
-        let viewReady = true;
         if (viewChanged > 0 && typeof applyView === 'function') {
-          viewReady = (await applyView(record.summary.view.view).catch(() => false)) === true;
+          await applyView(record.summary.view.view).catch(() => false);
         }
-        const restarted = plan !== null ? await applyRestart(plan, { paths, agents }).catch(() => false) : false;
-        if (!restarted) {
-          const pulled = Number(record?.summary?.sessions?.pulled) || Number(record?.summary?.sessions?.created) || 0;
-          const pageRefreshed = viewChanged > 0 && viewReady === true;
-          if (pulled > 0 && !pageRefreshed && typeof requestRefresh === 'function') {
-            const busyNow = (agents?.list?.() ?? []).some((agent) => agent?.status === 'running');
-            if (!busyNow) await requestRefresh().catch(() => false);
-          }
-        }
+        if (plan !== null) await applyRestart(plan, { paths, agents }).catch(() => false);
       } else {
         failures += 1;
         paused = failures >= FAILURE_LIMIT;

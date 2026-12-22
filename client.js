@@ -47,7 +47,7 @@ window.__ModuleLoader__.load({
       syncScript: '',
       syncMachineId: '',
       syncSkipAttachments: false,
-      syncViewEnabled: false,
+      syncViewEnabled: true,
       syncIntervalMinutes: 0,
       syncDailyAt: '',
       syncOnIdle: true,
@@ -619,6 +619,7 @@ window.__ModuleLoader__.load({
     // it inside createStore left the helpers referencing an undeclared name,
     // which threw before the app.restart request could be sent.
     let pendingConfigRestartSig = null;
+    let pendingViewForRestart = null;
 
     function createStore() {
       let state = {
@@ -715,13 +716,7 @@ window.__ModuleLoader__.load({
             console.warn('[dsh-enhanced] initial state failed:', error);
           }
           // Launch-time catch-up: runs regardless of the automatic sync switch.
-          // A reload that carries a pending app restart skips it: the data is
-          // already synced, and restarting soon would cut the run short.
-          if (consumePendingRestart()) {
-            window.setTimeout(() => { store.restartSoon('restart.reason.sync'); }, 800);
-          } else {
-            window.setTimeout(() => { void store.startupSync(); }, 2000);
-          }
+          window.setTimeout(() => { void store.startupSync(); }, 2000);
           // Follow the automatic sync only; the manual one has its own notice.
           // The call waits until the run flips, so there is no polling timer.
           void store.watchSyncState();
@@ -752,27 +747,12 @@ window.__ModuleLoader__.load({
               syncDone: data?.ok !== false,
             });
             await store.loadSync();
-            const pulled = Number(data?.summary?.sessions?.pulled) || Number(data?.summary?.sessions?.created) || 0;
-            const repaired = Number(data?.summary?.blankGuard?.repaired) || 0;
-            const archiveChanged = Number(data?.summary?.archive?.changed) || 0;
-            const viewChanged = Number(data?.summary?.view?.changed) || 0;
-            const configChanged = checkConfigRestart(data?.summary);
-            // Only config, archive and blank-shard repairs need the host to
-            // re-read files at boot; pulled sessions and view changes are
-            // refreshed by reloading the page.
-            const restartNeeded = repaired > 0 || archiveChanged > 0 || configChanged;
-            if (viewChanged > 0 && data?.summary?.view?.view !== null && data?.summary?.view?.view !== undefined) {
-              if (writeViewState(data.summary.view.view)) {
-                if (restartNeeded) markPendingRestart();
-                window.location.reload();
-                return;
-              }
-            }
+            const { restartNeeded, viewPayload } = syncRestartState(data?.summary);
+            if (viewPayload !== null) pendingViewForRestart = viewPayload;
             if (restartNeeded) {
               store.restartSoon('restart.reason.sync');
               return;
             }
-            if (pulled > 0) window.location.reload();
           } catch (error) {
             store.set({ sync: { ...store.get().sync, busy: false } });
             console.warn('[dsh-enhanced] startup sync failed:', error);
@@ -1065,21 +1045,8 @@ window.__ModuleLoader__.load({
                 }).catch(() => {});
               }
               if (data?.viewApply?.id !== undefined) {
-                const wrote = writeViewState(data.viewApply.view);
-                void runtime
-                  .rpc('view.applied', { id: data.viewApply.id })
-                  .catch(() => {})
-                  .finally(() => {
-                    if (wrote && data.viewApply.reload !== false) window.location.reload();
-                  });
-              }
-              if (data?.pageRefresh?.id !== undefined) {
-                void runtime
-                  .rpc('page.refreshed', { id: data.pageRefresh.id })
-                  .catch(() => {})
-                  .finally(() => {
-                    window.location.reload();
-                  });
+                writeViewState(data.viewApply.view);
+                void runtime.rpc('view.applied', { id: data.viewApply.id }).catch(() => {});
               }
               // A new user message (in any session) is the send signal the host sees.
               if (Number.isFinite(data?.userSeq)) {
@@ -1137,24 +1104,12 @@ window.__ModuleLoader__.load({
                 : runtime.t('sync.result.ok'),
             );
             await store.loadSync();
-            const pulled = Number(data?.summary?.sessions?.pulled) || Number(data?.summary?.sessions?.created) || 0;
-            const repaired = Number(data?.summary?.blankGuard?.repaired) || 0;
-            const archiveChanged = Number(data?.summary?.archive?.changed) || 0;
-            const viewChanged = Number(data?.summary?.view?.changed) || 0;
-            const configChanged = checkConfigRestart(data?.summary);
-            const restartNeeded = repaired > 0 || archiveChanged > 0 || configChanged;
-            if (viewChanged > 0 && data?.summary?.view?.view !== null && data?.summary?.view?.view !== undefined) {
-              if (writeViewState(data.summary.view.view)) {
-                if (restartNeeded) markPendingRestart();
-                window.location.reload();
-                return;
-              }
-            }
+            const { restartNeeded, viewPayload } = syncRestartState(data?.summary);
+            if (viewPayload !== null) pendingViewForRestart = viewPayload;
             if (restartNeeded) {
               store.restartSoon('restart.reason.sync');
               return;
             }
-            if (pulled > 0) window.location.reload();
           } catch (error) {
             store.clearToast();
             store.set({ sync: { ...state.sync, busy: false, error: String(error?.message ?? error) } });
@@ -1186,20 +1141,25 @@ window.__ModuleLoader__.load({
         },
         /** Restart the app so a structural change becomes visible. */
         restartApp() {
-          window.setTimeout(() => {
-            const remembered = pendingConfigRestartSig !== null;
-            rememberConfigRestart();
-            pendingConfigRestartSig = null;
-            void runtime.rpc('app.restart').catch((error) => {
-              if (remembered) forgetConfigRestart();
-              const message = String(error?.message ?? error);
-              // The host refuses while a turn is running; say so instead of
-              // looking like the button did nothing.
-              store.toast('error', message.includes('restart-busy')
-                ? runtime.t('restart.busy')
-                : message);
-            });
-          }, 400);
+          const remembered = pendingConfigRestartSig !== null;
+          // The view is persisted at the last moment, right before the restart
+          // request, so the running workspace store has no time to write its
+          // stale copy back over the merged values.
+          if (pendingViewForRestart !== null) {
+            writeViewState(pendingViewForRestart);
+            pendingViewForRestart = null;
+          }
+          rememberConfigRestart();
+          pendingConfigRestartSig = null;
+          void runtime.rpc('app.restart').catch((error) => {
+            if (remembered) forgetConfigRestart();
+            const message = String(error?.message ?? error);
+            // The host refuses while a turn is running; say so instead of
+            // looking like the button did nothing.
+            store.toast('error', message.includes('restart-busy')
+              ? runtime.t('restart.busy')
+              : message);
+          });
         },
         openRestart() {
           store.set({ restartConfirm: true });
@@ -1560,7 +1520,6 @@ function readViewState() {
 }
 
 /** Persist the merged view; returns true when the stored copy changed. */
-const PENDING_RESTART_KEY = 'dsh-enhanced.pending-app-restart';
 const CONFIG_RESTART_KEY = 'dsh-enhanced.config-restart-seen';
 const CONFIG_RESTART_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -1608,37 +1567,21 @@ function forgetConfigRestart() {
   }
 }
 
-function markPendingRestart() {
-  try {
-    // Carry the config signature across the reload: the page that receives the
-    // flag is the one whose countdown actually records the dedupe marker.
-    window.localStorage.setItem(PENDING_RESTART_KEY, JSON.stringify({
-      at: Date.now(),
-      configSig: pendingConfigRestartSig,
-    }));
-  } catch {
-    // Storage unavailable: the countdown still restarts.
-  }
-}
-
-function consumePendingRestart() {
-  try {
-    const raw = window.localStorage.getItem(PENDING_RESTART_KEY);
-    if (raw === null) return false;
-    window.localStorage.removeItem(PENDING_RESTART_KEY);
-    let at = Number(raw);
-    let configSig = null;
-    if (raw.trim().startsWith('{')) {
-      const parsed = JSON.parse(raw);
-      at = Number(parsed?.at);
-      configSig = typeof parsed?.configSig === 'string' ? parsed.configSig : null;
-    }
-    if (!Number.isFinite(at) || Date.now() - at >= 2 * 60 * 1000) return false;
-    if (configSig !== null) pendingConfigRestartSig = configSig;
-    return true;
-  } catch {
-    return false;
-  }
+/** Decide whether one successful sync needs an app restart, and carry the view. */
+function syncRestartState(summary) {
+  const pulled = Number(summary?.sessions?.pulled) || Number(summary?.sessions?.created) || 0;
+  const repaired = Number(summary?.blankGuard?.repaired) || 0;
+  const archiveChanged = Number(summary?.archive?.changed) || 0;
+  const viewChanged = Number(summary?.view?.changed) || 0;
+  const workspaceOrderChanged = Number(summary?.workspace?.orderChanged) || 0;
+  const configChanged = checkConfigRestart(summary);
+  const viewPayload = viewChanged > 0 && summary?.view?.view !== null && summary?.view?.view !== undefined
+    ? summary.view.view
+    : null;
+  return {
+    viewPayload,
+    restartNeeded: pulled > 0 || repaired > 0 || archiveChanged > 0 || viewChanged > 0 || workspaceOrderChanged > 0 || configChanged,
+  };
 }
 
 function writeViewState(view) {

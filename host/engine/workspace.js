@@ -263,6 +263,9 @@ export async function mergeWorkspaceFiles(deps) {
   let orderFrom = sharedStamp > localStamp + 1000 ? 'shared' : 'local';
   const localRead = await readJson(localFile);
   const sharedRead = await readJson(sharedFile);
+  const idsOf = (doc) => (Array.isArray(doc?.global?.workspaceIds) ? doc.global.workspaceIds : []);
+  const sameOrder = (a, b) => a.length === b.length && a.every((value, index) => value === b[index]);
+  const localOrderBefore = idsOf(localRead.doc);
 
   // File stamps alone cannot tell "this side reordered" from "this side merely
   // wrote a session row". Remember the order this machine applied last run: only
@@ -273,11 +276,9 @@ export async function mergeWorkspaceFiles(deps) {
   if (orderState !== null) {
     const previous = (await readJson(orderState)).doc;
     const lastIds = Array.isArray(previous?.ids) ? previous.ids : null;
-    const idsOf = (doc) => (Array.isArray(doc?.global?.workspaceIds) ? doc.global.workspaceIds : []);
-    const same = (a, b) => a.length === b.length && a.every((value, index) => value === b[index]);
     if (lastIds !== null && lastIds.length > 0) {
-      const localChanged = !same(idsOf(localRead.doc), lastIds);
-      const sharedChanged = !same(idsOf(sharedRead.doc), lastIds);
+      const localChanged = !sameOrder(idsOf(localRead.doc), lastIds);
+      const sharedChanged = !sameOrder(idsOf(sharedRead.doc), lastIds);
       if (sharedChanged && !localChanged) orderFrom = 'shared';
       else if (localChanged && !sharedChanged) orderFrom = 'local';
     }
@@ -287,9 +288,10 @@ export async function mergeWorkspaceFiles(deps) {
   }
   if (localRead.doc === null && sharedRead.doc === null) return { skipped: '两侧都没有 workspace.json', missing: [] };
   const merged = await mergeWorkspaceDocuments(localRead.doc, sharedRead.doc, { ...rest, orderFrom });
+  const orderChanged = merged?.local !== undefined && !sameOrder(localOrderBefore, idsOf(merged.local));
   if (orderState !== null && merged?.local !== undefined) {
     const ids = Array.isArray(merged.local?.global?.workspaceIds) ? merged.local.global.workspaceIds : [];
     await writeJsonAtomic(orderState, { version: 1, ids, updatedAt: new Date().toISOString() }).catch(() => {});
   }
-  return merged;
+  return { ...merged, orderChanged };
 }

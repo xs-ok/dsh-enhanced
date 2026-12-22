@@ -33,7 +33,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   syncScript: '',
   syncMachineId: '',
   syncSkipAttachments: false,
-  syncViewEnabled: false,
+  syncViewEnabled: true,
   syncIntervalMinutes: 0,
   syncDailyAt: '',
   syncOnIdle: true,
