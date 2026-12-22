@@ -391,6 +391,8 @@ async function runSyncInner(deps, options, startedAt) {
       apply: !probe,
       now: startedAt,
       skipAttachments: settings.syncSkipAttachments === true,
+      // Only the client localStorage view options are gated here; workspace
+      // ordering lives in workspace.json and always syncs in the workspace step.
       view: settings.syncViewEnabled === true ? (options.view ?? null) : null,
     });
   } catch (error) {

@@ -176,7 +176,7 @@ window.__ModuleLoader__.load({
         'sync.machine.placeholder': 'System default: {id}',
         'sync.attachments': 'Sync attachments',
         'sync.view': 'Sync view settings',
-        'sync.view.desc': 'Sync grouping, sorting, archived filter and group expansion. Requires a page refresh before restarting.',
+        'sync.view.desc': 'Syncs grouping, session sort, archived filter and group expansion.',
         'sync.probe': 'Check',
         'sync.run': 'Sync now',
         'sync.run.hint': 'Ctrl+Alt+Shift+T',
@@ -381,7 +381,7 @@ window.__ModuleLoader__.load({
         'sync.machine.placeholder': '当前系统默认用户名：{id}',
         'sync.attachments': '同步附件',
         'sync.view': '视图设置同步',
-        'sync.view.desc': '同步分组方式、排序、隐藏已归档与分组展开状态。需先刷新页面再重启。',
+        'sync.view.desc': '同步分组方式、会话排序方式、隐藏已归档与分组展开状态。',
         'sync.probe': '检查',
         'sync.run': '立即同步',
         'sync.run.hint': 'Ctrl+Alt+Shift+T',
@@ -2662,11 +2662,6 @@ const displayName = (value) => {
             desc: runtime.t('switch.move.desc'),
             control: h(Switch, { label: runtime.t('switch.move'), checked: settings.moveEnabled, onChange: (value) => set({ moveEnabled: value }) }),
           }),
-          h(Row, {
-            title: runtime.t('sync.view'),
-            desc: runtime.t('sync.view.desc'),
-            control: h(Switch, { label: runtime.t('sync.view'), checked: settings.syncViewEnabled === true, onChange: (value) => set({ syncViewEnabled: value }) }),
-          }),
         ),
 
         h('h3', { className: 'dshe-subsection-title' }, runtime.t('section.sessions')),
@@ -2848,6 +2843,11 @@ const displayName = (value) => {
           h(Row, {
             title: runtime.t('sync.attachments'),
             control: h(Switch, { label: runtime.t('sync.attachments'), checked: settings.syncSkipAttachments !== true, onChange: (value) => set({ syncSkipAttachments: !value }) }),
+          }),
+          h(Row, {
+            title: runtime.t('sync.view'),
+            desc: runtime.t('sync.view.desc'),
+            control: h(Switch, { label: runtime.t('sync.view'), checked: settings.syncViewEnabled === true, onChange: (value) => set({ syncViewEnabled: value }) }),
           }),
           h(Row, {
             title: runtime.t('sync.idle'),
