@@ -47,6 +47,7 @@ window.__ModuleLoader__.load({
       syncScript: '',
       syncMachineId: '',
       syncSkipAttachments: false,
+      syncViewEnabled: false,
       syncIntervalMinutes: 0,
       syncDailyAt: '',
       syncOnIdle: true,
@@ -174,6 +175,8 @@ window.__ModuleLoader__.load({
         'sync.machine.hint': 'Empty uses the Windows user name; a collision with an existing id refuses the sync.',
         'sync.machine.placeholder': 'System default: {id}',
         'sync.attachments': 'Sync attachments',
+        'sync.view': 'Sync view settings',
+        'sync.view.desc': 'Sync grouping, sorting, archived filter and group expansion. Requires a page refresh before restarting.',
         'sync.probe': 'Check',
         'sync.run': 'Sync now',
         'sync.run.hint': 'Ctrl+Alt+Shift+T',
@@ -377,6 +380,8 @@ window.__ModuleLoader__.load({
         'sync.machine.hint': '留空则使用系统用户名；若与共享中已有标识冲突，同步会被拒绝。',
         'sync.machine.placeholder': '当前系统默认用户名：{id}',
         'sync.attachments': '同步附件',
+        'sync.view': '视图设置同步',
+        'sync.view.desc': '同步分组方式、排序、隐藏已归档与分组展开状态。需先刷新页面再重启。',
         'sync.probe': '检查',
         'sync.run': '立即同步',
         'sync.run.hint': 'Ctrl+Alt+Shift+T',
@@ -610,6 +615,11 @@ window.__ModuleLoader__.load({
 
     // ── store ────────────────────────────────────────────────────────────────
 
+    // Shared by the store's restart path and the sync helpers below; declaring
+    // it inside createStore left the helpers referencing an undeclared name,
+    // which threw before the app.restart request could be sent.
+    let pendingConfigRestartSig = null;
+
     function createStore() {
       let state = {
         ready: false,
@@ -650,7 +660,6 @@ window.__ModuleLoader__.load({
   }
 
   let restartCountdownTimer = null;
-  let pendingConfigRestartSig = null;
 
   const store = {
         get: () => state,
@@ -730,7 +739,10 @@ window.__ModuleLoader__.load({
           // The composer status line follows the launch run just like a manual one.
           store.set({ sync: { ...store.get().sync, busy: true, error: null }, syncDone: false });
           try {
-            const data = await runtime.rpc('sync.run', { quiet: true, view: readViewState() });
+            const data = await runtime.rpc('sync.run', {
+              quiet: true,
+              view: store.get().settings.syncViewEnabled === true ? readViewState() : null,
+            });
             if (data?.skipped === 'busy') {
               store.set({ sync: { ...store.get().sync, busy: false } });
               return;
@@ -745,19 +757,22 @@ window.__ModuleLoader__.load({
             const archiveChanged = Number(data?.summary?.archive?.changed) || 0;
             const viewChanged = Number(data?.summary?.view?.changed) || 0;
             const configChanged = checkConfigRestart(data?.summary);
-            const otherRestart = pulled > 0 || repaired > 0 || archiveChanged > 0 || configChanged;
-            // A reload rehydrates the workspace store from localStorage at once;
-            // waiting for the app restart let the still-running store flush its
-            // old in-memory state over the freshly written values. When another
-            // reason also needs an app restart, carry it across the reload.
+            // Only config, archive and blank-shard repairs need the host to
+            // re-read files at boot; pulled sessions and view changes are
+            // refreshed by reloading the page.
+            const restartNeeded = repaired > 0 || archiveChanged > 0 || configChanged;
             if (viewChanged > 0 && data?.summary?.view?.view !== null && data?.summary?.view?.view !== undefined) {
               if (writeViewState(data.summary.view.view)) {
-                if (otherRestart) markPendingRestart();
+                if (restartNeeded) markPendingRestart();
                 window.location.reload();
                 return;
               }
             }
-            if (otherRestart) store.restartSoon('restart.reason.sync');
+            if (restartNeeded) {
+              store.restartSoon('restart.reason.sync');
+              return;
+            }
+            if (pulled > 0) window.location.reload();
           } catch (error) {
             store.set({ sync: { ...store.get().sync, busy: false } });
             console.warn('[dsh-enhanced] startup sync failed:', error);
@@ -1044,7 +1059,10 @@ window.__ModuleLoader__.load({
               // The host asks for the current view before an automatic run, and
               // hands back its merged copy before restarting for one.
               if (data?.viewRequest?.id !== undefined) {
-                void runtime.rpc('view.snapshot', { id: data.viewRequest.id, view: readViewState() }).catch(() => {});
+                void runtime.rpc('view.snapshot', {
+                  id: data.viewRequest.id,
+                  view: store.get().settings.syncViewEnabled === true ? readViewState() : null,
+                }).catch(() => {});
               }
               if (data?.viewApply?.id !== undefined) {
                 const wrote = writeViewState(data.viewApply.view);
@@ -1052,7 +1070,15 @@ window.__ModuleLoader__.load({
                   .rpc('view.applied', { id: data.viewApply.id })
                   .catch(() => {})
                   .finally(() => {
-                    if (wrote) window.location.reload();
+                    if (wrote && data.viewApply.reload !== false) window.location.reload();
+                  });
+              }
+              if (data?.pageRefresh?.id !== undefined) {
+                void runtime
+                  .rpc('page.refreshed', { id: data.pageRefresh.id })
+                  .catch(() => {})
+                  .finally(() => {
+                    window.location.reload();
                   });
               }
               // A new user message (in any session) is the send signal the host sees.
@@ -1096,7 +1122,9 @@ window.__ModuleLoader__.load({
           store.set({ sync: { ...state.sync, busy: true, error: null }, syncDone: false });
           store.toastBusy(runtime.t('sync.running'));
           try {
-            const data = await runtime.rpc('sync.run', { view: readViewState() });
+            const data = await runtime.rpc('sync.run', {
+              view: store.get().settings.syncViewEnabled === true ? readViewState() : null,
+            });
             store.clearToast();
             store.set({
               sync: { ...state.sync, busy: false, state: data, error: null },
@@ -1114,17 +1142,19 @@ window.__ModuleLoader__.load({
             const archiveChanged = Number(data?.summary?.archive?.changed) || 0;
             const viewChanged = Number(data?.summary?.view?.changed) || 0;
             const configChanged = checkConfigRestart(data?.summary);
-            const otherRestart = pulled > 0 || repaired > 0 || archiveChanged > 0 || configChanged;
+            const restartNeeded = repaired > 0 || archiveChanged > 0 || configChanged;
             if (viewChanged > 0 && data?.summary?.view?.view !== null && data?.summary?.view?.view !== undefined) {
               if (writeViewState(data.summary.view.view)) {
-                if (otherRestart) markPendingRestart();
+                if (restartNeeded) markPendingRestart();
                 window.location.reload();
                 return;
               }
             }
-            if (otherRestart) {
+            if (restartNeeded) {
               store.restartSoon('restart.reason.sync');
+              return;
             }
+            if (pulled > 0) window.location.reload();
           } catch (error) {
             store.clearToast();
             store.set({ sync: { ...state.sync, busy: false, error: String(error?.message ?? error) } });
@@ -1580,9 +1610,14 @@ function forgetConfigRestart() {
 
 function markPendingRestart() {
   try {
-    window.localStorage.setItem(PENDING_RESTART_KEY, String(Date.now()));
+    // Carry the config signature across the reload: the page that receives the
+    // flag is the one whose countdown actually records the dedupe marker.
+    window.localStorage.setItem(PENDING_RESTART_KEY, JSON.stringify({
+      at: Date.now(),
+      configSig: pendingConfigRestartSig,
+    }));
   } catch {
-    // Storage unavailable: the reload still applies the view.
+    // Storage unavailable: the countdown still restarts.
   }
 }
 
@@ -1591,8 +1626,16 @@ function consumePendingRestart() {
     const raw = window.localStorage.getItem(PENDING_RESTART_KEY);
     if (raw === null) return false;
     window.localStorage.removeItem(PENDING_RESTART_KEY);
-    const at = Number(raw);
-    return Number.isFinite(at) && Date.now() - at < 2 * 60 * 1000;
+    let at = Number(raw);
+    let configSig = null;
+    if (raw.trim().startsWith('{')) {
+      const parsed = JSON.parse(raw);
+      at = Number(parsed?.at);
+      configSig = typeof parsed?.configSig === 'string' ? parsed.configSig : null;
+    }
+    if (!Number.isFinite(at) || Date.now() - at >= 2 * 60 * 1000) return false;
+    if (configSig !== null) pendingConfigRestartSig = configSig;
+    return true;
   } catch {
     return false;
   }
@@ -2618,6 +2661,11 @@ const displayName = (value) => {
             title: runtime.t('switch.move'),
             desc: runtime.t('switch.move.desc'),
             control: h(Switch, { label: runtime.t('switch.move'), checked: settings.moveEnabled, onChange: (value) => set({ moveEnabled: value }) }),
+          }),
+          h(Row, {
+            title: runtime.t('sync.view'),
+            desc: runtime.t('sync.view.desc'),
+            control: h(Switch, { label: runtime.t('sync.view'), checked: settings.syncViewEnabled === true, onChange: (value) => set({ syncViewEnabled: value }) }),
           }),
         ),
 

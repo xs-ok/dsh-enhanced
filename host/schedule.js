@@ -45,7 +45,7 @@ function localStamp(date) {
  * @returns disposer that clears every timer and listener.
  */
 export function installSyncScheduler(ctx, deps) {
-  const { paths, agents, requestView, applyView } = deps;
+  const { paths, agents, requestView, applyView, requestRefresh } = deps;
   // One small trace file makes "why did it not run" answerable without a debugger.
   // It is trimmed to the newest 500 lines so it can stay on permanently.
   const traceFile = path.join(paths.base, 'scheduler.log');
@@ -135,11 +135,10 @@ function configRestartSignature(record) {
  * A config change that already triggered a restart is not repeated for the
  * same signature, so a staging failure cannot turn into a restart loop.
  */
-async function restartForNewSessions(record, context) {
+async function planRestart(record, context) {
   const pulled = Number(record?.summary?.sessions?.pulled) || Number(record?.summary?.sessions?.created) || 0;
   const repaired = Number(record?.summary?.blankGuard?.repaired) || 0;
   const archiveChanged = Number(record?.summary?.archive?.changed) || 0;
-  const viewChanged = Number(record?.summary?.view?.changed) || 0;
   const { paths, settings, agents } = context;
   const configSig = configRestartSignature(record);
   const configSeenFile = path.join(paths.base, 'config-restart-seen.json');
@@ -157,21 +156,13 @@ async function restartForNewSessions(record, context) {
   } else {
     await fsp.rm(configSeenFile, { force: true }).catch(() => {});
   }
-  const otherChanged = pulled > 0 || repaired > 0 || archiveChanged > 0 || configChanged;
-  // A repaired shard, a share-side archive change, a pulled config or a view
-  // change alters what this machine shows, like a new session does.
-  if (!otherChanged && viewChanged <= 0) return false;
-  // A view change only takes effect after the page persisted it; a restart
-  // without that acknowledgement would lose the update. A restart needed for
-  // other reasons still proceeds.
-  if (viewChanged > 0 && context.viewReady !== true && !otherChanged) {
-    trace('restart skipped: view change not applied to the page yet');
-    return false;
-  }
+  // Only config, archive and blank-shard repairs need a real app restart;
+  // pulled sessions and view changes are refreshed by reloading the page.
+  if (repaired <= 0 && archiveChanged <= 0 && !configChanged) return null;
   const busy = (agents?.list?.() ?? []).some((agent) => agent?.status === 'running');
   if (busy) {
     trace(`restart skipped: a session is running (${String(pulled)} new)`);
-    return false;
+    return null;
   }
   const marker = path.join(paths.base, 'restart-last.json');
   let last = 0;
@@ -185,17 +176,28 @@ async function restartForNewSessions(record, context) {
   const gapMs = Math.max(0, Number(settings.syncCooldownMinutes) || 0) * 60_000;
   if (last > 0 && Date.now() - last < gapMs) {
     trace(`restart skipped: only ${String(Math.round((Date.now() - last) / 1000))}s since the last one`);
+    return null;
+  }
+  return { pulled, repaired, archiveChanged, configChanged, configSig, configSeenFile, marker };
+}
+
+async function applyRestart(plan, context) {
+  if (plan === null) return false;
+  const { paths, agents } = context;
+  const busy = (agents?.list?.() ?? []).some((agent) => agent?.status === 'running');
+  if (busy) {
+    trace(`restart skipped at apply: a session is running (${String(plan.pulled)} new)`);
     return false;
   }
   try {
-    await fsp.writeFile(marker, JSON.stringify({ at: Date.now(), pulled }), 'utf8');
-    if (configChanged && configSig !== null) {
-      await fsp.writeFile(configSeenFile, JSON.stringify({ sig: configSig, at: Date.now() }), 'utf8');
+    await fsp.writeFile(plan.marker, JSON.stringify({ at: Date.now(), pulled: plan.pulled }), 'utf8');
+    if (plan.configChanged && plan.configSig !== null) {
+      await fsp.writeFile(plan.configSeenFile, JSON.stringify({ sig: plan.configSig, at: Date.now() }), 'utf8');
     }
   } catch {
     // A missing marker only means the next run may restart sooner.
   }
-  trace(`restarting for ${String(pulled)} pulled / ${String(repaired)} repaired / ${String(archiveChanged)} archive / ${String(viewChanged)} view / ${String(configChanged ? 1 : 0)} config`);
+  trace(`restarting for ${String(plan.pulled)} pulled / ${String(plan.repaired)} repaired / ${String(plan.archiveChanged)} archive / ${String(plan.configChanged ? 1 : 0)} config`);
   await restartApplication(paths);
   return true;
 }
@@ -239,7 +241,7 @@ async function autoRun(reason) {
     notifyWatchers();
     trace(`autoRun ${reason}: start`);
     let view = null;
-    if (typeof requestView === 'function') {
+    if (settings.syncViewEnabled === true && typeof requestView === 'function') {
       try {
         view = await requestView();
       } catch {
@@ -252,11 +254,20 @@ async function autoRun(reason) {
         failures = 0;
         note(`${reason}: ok in ${String(record.durationMs)} ms`, 'info');
         const viewChanged = Number(record?.summary?.view?.changed) || 0;
+        const plan = await planRestart(record, { paths, settings, agents }).catch(() => null);
         let viewReady = true;
         if (viewChanged > 0 && typeof applyView === 'function') {
           viewReady = (await applyView(record.summary.view.view).catch(() => false)) === true;
         }
-        await restartForNewSessions(record, { paths, settings, agents, viewReady }).catch(() => {});
+        const restarted = plan !== null ? await applyRestart(plan, { paths, agents }).catch(() => false) : false;
+        if (!restarted) {
+          const pulled = Number(record?.summary?.sessions?.pulled) || Number(record?.summary?.sessions?.created) || 0;
+          const pageRefreshed = viewChanged > 0 && viewReady === true;
+          if (pulled > 0 && !pageRefreshed && typeof requestRefresh === 'function') {
+            const busyNow = (agents?.list?.() ?? []).some((agent) => agent?.status === 'running');
+            if (!busyNow) await requestRefresh().catch(() => false);
+          }
+        }
       } else {
         failures += 1;
         paused = failures >= FAILURE_LIMIT;

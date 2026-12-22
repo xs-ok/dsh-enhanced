@@ -105,8 +105,10 @@ export function apply(ctx, config = {}) {
   let viewRequestSeq = 0;
   let pendingViewRequest = null;
   let pendingViewApply = null;
+  let pendingPageRefresh = null;
   const viewSnapshotWaiters = new Map();
   const viewApplyWaiters = new Map();
+  const pageRefreshWaiters = new Map();
 
   const wakeWatchWaiters = () => {
     for (const wake of [...watchWaiters]) {
@@ -159,10 +161,10 @@ export function apply(ctx, config = {}) {
   };
 
   /** Hand the merged view to the page so it can persist it before a restart. */
-  const applyViewToClient = (view, timeoutMs = 1200) => {
+  const applyViewToClient = (view, options = {}, timeoutMs = 1200) => {
     if (watchWaiters.size === 0 || view === null || typeof view !== 'object') return Promise.resolve(false);
     const id = `view-apply-${String(++viewRequestSeq)}`;
-    pendingViewApply = { id, view };
+    pendingViewApply = { id, view, reload: options.reload !== false };
     wakeWatchWaiters();
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -177,6 +179,30 @@ export function apply(ctx, config = {}) {
         clearTimeout(timer);
         viewApplyWaiters.delete(id);
         pendingViewApply = null;
+        resolve(true);
+      });
+    });
+  };
+
+  /** Ask the connected page to reload itself (no app restart needed). */
+  const requestPageRefresh = (timeoutMs = 1200) => {
+    if (watchWaiters.size === 0) return Promise.resolve(false);
+    const id = `page-refresh-${String(++viewRequestSeq)}`;
+    pendingPageRefresh = { id };
+    wakeWatchWaiters();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pageRefreshWaiters.delete(id);
+        if (pendingPageRefresh?.id === id) {
+          pendingPageRefresh = null;
+          wakeWatchWaiters();
+        }
+        resolve(false);
+      }, timeoutMs);
+      pageRefreshWaiters.set(id, () => {
+        clearTimeout(timer);
+        pageRefreshWaiters.delete(id);
+        pendingPageRefresh = null;
         resolve(true);
       });
     });
@@ -264,6 +290,7 @@ export function apply(ctx, config = {}) {
             userSeq: userMessageSeq,
             viewRequest: pendingViewRequest,
             viewApply: pendingViewApply,
+            pageRefresh: pendingPageRefresh,
           };
         };
         return await new Promise((resolve) => {
@@ -294,6 +321,13 @@ export function apply(ctx, config = {}) {
       case 'view.applied': {
         const id = typeof request?.id === 'string' ? request.id : '';
         const waiter = viewApplyWaiters.get(id);
+        if (waiter === undefined) return { ok: false };
+        waiter();
+        return { ok: true };
+      }
+      case 'page.refreshed': {
+        const id = typeof request?.id === 'string' ? request.id : '';
+        const waiter = pageRefreshWaiters.get(id);
         if (waiter === undefined) return { ok: false };
         waiter();
         return { ok: true };
@@ -443,7 +477,8 @@ export function apply(ctx, config = {}) {
     paths,
     agents: ctx.get('agents'),
     requestView: () => requestViewFromClient(),
-    applyView: (view) => applyViewToClient(view),
+    applyView: (view, options) => applyViewToClient(view, options),
+    requestRefresh: () => requestPageRefresh(),
   });
   ctx.effect(() => () => scheduler.dispose(), 'dsh-enhanced: sync scheduler');
 

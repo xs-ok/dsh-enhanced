@@ -391,7 +391,7 @@ async function runSyncInner(deps, options, startedAt) {
       apply: !probe,
       now: startedAt,
       skipAttachments: settings.syncSkipAttachments === true,
-      view: options.view ?? null,
+      view: settings.syncViewEnabled === true ? (options.view ?? null) : null,
     });
   } catch (error) {
     summary = {
