@@ -26,6 +26,7 @@ import path from 'node:path';
 import { appendFile } from 'node:fs/promises';
 import { createSearch } from './host/search.js';
 import { restartApplication } from './host/restart.js';
+import { injectPendingView, writePendingView } from './host/pending-view.js';
 import { pluginVersion } from './host/version.js';
 import { inspectOverride, overwriteCloud, overwriteLocal } from './host/overwrite.js';
 import { moveCandidates, moveSession, readAllEvents } from './host/move.js';
@@ -67,6 +68,16 @@ function requireSessionId(value) {
 export function apply(ctx, config = {}) {
   const paths = resolvePaths(config);
   const search = createSearch({ persistence: ctx.sessionPersistence });
+
+  // Apply a merged view setting before the shell hydrates the workspace store
+  // on the next page boot after a restart.
+  try {
+    if (typeof ctx.webServer?.tapIndex === 'function') {
+      ctx.effect(() => ctx.webServer.tapIndex((html) => injectPendingView(html, paths)), 'dsh-enhanced: pending view boot');
+    }
+  } catch {
+    // Without the tap the client still writes the view directly.
+  }
 
   void (async () => {
     try {
@@ -317,10 +328,14 @@ export function apply(ctx, config = {}) {
         }
         const settings = await readSettings(paths);
         const view = request?.view !== null && typeof request?.view === 'object' ? request.view : null;
-        return runSync(
+        const record = await runSync(
           { paths, settings, agents: ctx.get('agents'), registry: ctx.workspaceRegistry },
           { probe: action === 'sync.probe', view },
         );
+        if (action === 'sync.run' && record?.summary?.view?.view !== null && typeof record?.summary?.view?.view === 'object') {
+          writePendingView(paths, record.summary.view.view);
+        }
+        return record;
       }
       case 'sync.history': {
         const settings = await readSettings(paths);
@@ -370,6 +385,7 @@ export function apply(ctx, config = {}) {
       case 'app.restart': {
         const running = (ctx.get('agents')?.list?.() ?? []).filter((agent) => agent?.status === 'running').length;
         if (running > 0) throw failure('restart-busy', '有会话正在运行，稍后再重启。');
+        if (request?.view !== null && typeof request?.view === 'object') writePendingView(paths, request.view);
         return restartApplication(paths);
       }
       case 'env.check': {

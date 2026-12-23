@@ -1147,17 +1147,18 @@ window.__ModuleLoader__.load({
         },
         /** Restart the app so a structural change becomes visible. */
         restartApp() {
+          const pendingView = pendingViewForRestart;
           const remembered = pendingConfigRestartSig !== null;
           // The view is persisted at the last moment, right before the restart
           // request, so the running workspace store has no time to write its
           // stale copy back over the merged values.
-          if (pendingViewForRestart !== null) {
-            if (writeViewState(pendingViewForRestart)) installViewStorageGuard(lastViewWriteRaw);
+          if (pendingView !== null) {
+            if (writeViewState(pendingView)) installViewStorageGuard(lastViewWriteRaw);
             pendingViewForRestart = null;
           }
           rememberConfigRestart();
           pendingConfigRestartSig = null;
-          void runtime.rpc('app.restart').catch((error) => {
+          void runtime.rpc('app.restart', pendingView !== null ? { view: pendingView } : undefined).catch((error) => {
             releaseViewStorageGuard();
             if (remembered) forgetConfigRestart();
             const message = String(error?.message ?? error);

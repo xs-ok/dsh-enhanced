@@ -15,6 +15,7 @@ import path from 'node:path';
 import { readSettings } from './trash.js';
 import { runSync } from './sync.js';
 import { restartApplication } from './restart.js';
+import { writePendingView } from './pending-view.js';
 
 const TICK_MS = 60_000;
 const IDLE_DELAY_MS = 30_000;
@@ -141,6 +142,9 @@ async function planRestart(record, context) {
   const archiveChanged = Number(record?.summary?.archive?.changed) || 0;
   const viewChanged = Number(record?.summary?.view?.changed) || 0;
   const workspaceOrderChanged = Number(record?.summary?.workspace?.orderChanged) || 0;
+  const view = viewChanged > 0 && record?.summary?.view?.view !== null && typeof record?.summary?.view?.view === 'object'
+    ? record.summary.view.view
+    : null;
   const { paths, settings, agents } = context;
   const configSig = configRestartSignature(record);
   const configSeenFile = path.join(paths.base, 'config-restart-seen.json');
@@ -181,7 +185,7 @@ async function planRestart(record, context) {
     trace(`restart skipped: only ${String(Math.round((Date.now() - last) / 1000))}s since the last one`);
     return null;
   }
-  return { pulled, repaired, archiveChanged, viewChanged, workspaceOrderChanged, configChanged, configSig, configSeenFile, marker };
+  return { pulled, repaired, archiveChanged, viewChanged, workspaceOrderChanged, view, configChanged, configSig, configSeenFile, marker };
 }
 
 async function applyRestart(plan, context) {
@@ -192,6 +196,7 @@ async function applyRestart(plan, context) {
     trace(`restart skipped at apply: a session is running (${String(plan.pulled)} new)`);
     return false;
   }
+  if (plan.view !== null) writePendingView(paths, plan.view);
   try {
     await fsp.writeFile(plan.marker, JSON.stringify({ at: Date.now(), pulled: plan.pulled }), 'utf8');
     if (plan.configChanged && plan.configSig !== null) {
