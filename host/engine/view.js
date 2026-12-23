@@ -138,9 +138,9 @@ export async function syncViewState(deps) {
   // its own persisted copy). Reporting it again makes the client apply and
   // restart forever, so wait for a local or a merged value to change.
   const localSameAsSnapshot = sameMap(local, snapshot);
-  // Version 3 snapshots recorded attempts from the pre-injection write path;
-  // they are retried once now that the host applies the view at page boot.
-  const attempted = snapshotDoc?.version >= 4 ? snapshotDoc?.attempted : null;
+  // Version 4 snapshots recorded attempts from the pre-injection write path;
+  // they are retried once now that the host and client apply the boot handoff.
+  const attempted = snapshotDoc?.version >= 5 ? snapshotDoc?.attempted : null;
   const suppressed = changed > 0 && attempted?.sig === mergedSig && localSameAsSnapshot;
   if (suppressed) changed = 0;
 
@@ -155,7 +155,7 @@ export async function syncViewState(deps) {
     if (sharedText !== previousText) await writeJson(sharedFile, { version: 1, entries: merged });
     // The snapshot is what this machine had, so the next run compares against
     // reality instead of repeatedly treating an unapplied target as a change.
-    await writeJson(snapshotFile, { version: 4, values: local, attempted: nextAttempted });
+    await writeJson(snapshotFile, { version: 5, values: local, attempted: nextAttempted });
   }
 
   return { uploaded, changed, view: changed > 0 ? unflattenView(merged) : null };

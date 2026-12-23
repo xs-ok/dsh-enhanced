@@ -26,7 +26,7 @@ import path from 'node:path';
 import { appendFile } from 'node:fs/promises';
 import { createSearch } from './host/search.js';
 import { restartApplication } from './host/restart.js';
-import { injectPendingView, writePendingView } from './host/pending-view.js';
+import { consumePendingView, injectPendingView, writePendingView } from './host/pending-view.js';
 import { pluginVersion } from './host/version.js';
 import { inspectOverride, overwriteCloud, overwriteLocal } from './host/overwrite.js';
 import { moveCandidates, moveSession, readAllEvents } from './host/move.js';
@@ -309,6 +309,8 @@ export function apply(ctx, config = {}) {
         waiter();
         return { ok: true };
       }
+      case 'view.boot':
+        return { view: consumePendingView(paths) };
       case 'sync.auto': {
         const live = typeof ctx.get('agents')?.list === 'function'
           ? ctx.get('agents').list().filter((agent) => agent?.status === 'running').length

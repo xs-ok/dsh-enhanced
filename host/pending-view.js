@@ -35,13 +35,13 @@ function bootScript(view) {
   return `<script>(function(){try{var n=${payload};var k='dsh.workspace.view.v5';var s=localStorage.getItem(k);var d=s?JSON.parse(s):{};if(!d||typeof d!=='object')return;var c=d.state&&typeof d.state==='object'?d.state:(d.data&&typeof d.data==='object'?d.data:d);if(!c||typeof c!=='object')return;var ch=false;var ks=['groupBy','orderBy','archivedFilter'];for(var i=0;i<ks.length;i++){var q=ks[i];if(typeof n[q]==='string'&&c[q]!==n[q]){c[q]=n[q];ch=true;}}if(n.groupExpansion&&typeof n.groupExpansion==='object'){if(!c.groupExpansion||typeof c.groupExpansion!=='object')c.groupExpansion={};for(var g in n.groupExpansion){if(Object.prototype.hasOwnProperty.call(n.groupExpansion,g)&&typeof n.groupExpansion[g]==='boolean'&&c.groupExpansion[g]!==n.groupExpansion[g]){c.groupExpansion[g]=n.groupExpansion[g];ch=true;}}}if(ch)localStorage.setItem(k,JSON.stringify(d));}catch(e){}})();</script>`;
 }
 
-/** Read and remove the pending view, returning the injection script (or ''). */
-export function consumePendingViewScript(paths) {
+/** Read and remove the pending view, returning the merged view object or null. */
+export function consumePendingView(paths) {
   let raw;
   try {
     raw = fs.readFileSync(pendingFile(paths), 'utf8');
   } catch {
-    return '';
+    return null;
   }
   try {
     fs.rmSync(pendingFile(paths), { force: true });
@@ -50,10 +50,16 @@ export function consumePendingViewScript(paths) {
   }
   try {
     const view = JSON.parse(raw)?.view;
-    return view !== null && typeof view === 'object' ? bootScript(view) : '';
+    return view !== null && typeof view === 'object' ? view : null;
   } catch {
-    return '';
+    return null;
   }
+}
+
+/** Read and remove the pending view, returning the injection script (or ''). */
+export function consumePendingViewScript(paths) {
+  const view = consumePendingView(paths);
+  return view === null ? '' : bootScript(view);
 }
 
 /** Insert the pending view script as the first thing in <head>. */

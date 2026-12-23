@@ -706,6 +706,21 @@ window.__ModuleLoader__.load({
           store.set({ toast: null });
         },
         async init() {
+          // The host may have a merged view from the restart that just
+          // finished. Apply it before the startup sync; the store hydrated
+          // before this callback, so reload once when needed to re-hydrate.
+          try {
+            const boot = await runtime.rpc('view.boot');
+            if (boot?.view !== null && boot?.view !== undefined && typeof boot.view === 'object') {
+              if (writeViewState(boot.view)) {
+                installViewStorageGuard(lastViewWriteRaw);
+                window.location.reload();
+                return;
+              }
+            }
+          } catch {
+            // No pending view: continue with the normal startup.
+          }
           try {
             const data = await runtime.rpc('state');
             store.set({
