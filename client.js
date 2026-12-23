@@ -620,6 +620,8 @@ window.__ModuleLoader__.load({
     // which threw before the app.restart request could be sent.
     let pendingConfigRestartSig = null;
     let pendingViewForRestart = null;
+    let lastViewWriteRaw = null;
+    let viewStorageGuard = null;
 
     function createStore() {
       let state = {
@@ -1045,8 +1047,12 @@ window.__ModuleLoader__.load({
                 }).catch(() => {});
               }
               if (data?.viewApply?.id !== undefined) {
-                writeViewState(data.viewApply.view);
-                void runtime.rpc('view.applied', { id: data.viewApply.id }).catch(() => {});
+                if (writeViewState(data.viewApply.view)) installViewStorageGuard(lastViewWriteRaw);
+                void runtime
+                  .rpc('view.applied', { id: data.viewApply.id })
+                  .catch(() => {
+                    releaseViewStorageGuard();
+                  });
               }
               // A new user message (in any session) is the send signal the host sees.
               if (Number.isFinite(data?.userSeq)) {
@@ -1146,12 +1152,13 @@ window.__ModuleLoader__.load({
           // request, so the running workspace store has no time to write its
           // stale copy back over the merged values.
           if (pendingViewForRestart !== null) {
-            writeViewState(pendingViewForRestart);
+            if (writeViewState(pendingViewForRestart)) installViewStorageGuard(lastViewWriteRaw);
             pendingViewForRestart = null;
           }
           rememberConfigRestart();
           pendingConfigRestartSig = null;
           void runtime.rpc('app.restart').catch((error) => {
+            releaseViewStorageGuard();
             if (remembered) forgetConfigRestart();
             const message = String(error?.message ?? error);
             // The host refuses while a turn is running; say so instead of
@@ -1619,10 +1626,54 @@ function writeViewState(view) {
   }
   if (!changed) return false;
   try {
-    window.localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(stored));
+    const raw = JSON.stringify(stored);
+    window.localStorage.setItem(VIEW_STORAGE_KEY, raw);
+    lastViewWriteRaw = raw;
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Keep the freshly written view in localStorage while the app is shutting
+ * down. The still-running workspace store keeps its old in-memory copy and can
+ * persist it again after our write; block those writes for this key until the
+ * process exits (or a safety timeout, if the restart request was refused).
+ */
+function installViewStorageGuard(raw) {
+  if (typeof raw !== 'string' || raw === '') return;
+  releaseViewStorageGuard();
+  try {
+    const proto = window.Storage?.prototype;
+    if (proto === undefined || typeof proto.setItem !== 'function') return;
+    const original = proto.setItem;
+    const guard = { proto, original, raw, wrapper: null };
+    guard.wrapper = function setItem(key, value) {
+      if (this === window.localStorage && key === VIEW_STORAGE_KEY) {
+        return original.call(this, key, guard.raw);
+      }
+      return original.apply(this, arguments);
+    };
+    proto.setItem = guard.wrapper;
+    if (proto.setItem !== guard.wrapper) return;
+    viewStorageGuard = guard;
+    window.setTimeout(() => {
+      if (viewStorageGuard === guard) releaseViewStorageGuard();
+    }, 10_000);
+  } catch {
+    // A locked-down Storage still gets the direct write above.
+  }
+}
+
+function releaseViewStorageGuard() {
+  const guard = viewStorageGuard;
+  if (guard === null) return;
+  viewStorageGuard = null;
+  try {
+    if (guard.proto.setItem === guard.wrapper) guard.proto.setItem = guard.original;
+  } catch {
+    // Nothing else can restore an immutable prototype.
   }
 }
 
