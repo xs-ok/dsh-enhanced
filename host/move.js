@@ -48,9 +48,9 @@ export async function readAllEvents(persistence, sessionId) {
 export async function moveCandidates(deps, sessionId) {
   const { registry } = deps;
   const current = findOwningWorkspace(registry, sessionId);
-  const currentInfo = workspaceSnapshot(current);
+  const currentInfo = workspaceSnapshot(current, registry);
   const workspaces = (registry?.list?.() ?? [])
-    .map((workspace) => workspaceSnapshot(workspace))
+    .map((workspace) => workspaceSnapshot(workspace, registry))
     .filter((info) => info !== undefined && info.id !== currentInfo?.id)
     .map((info) => ({
       id: info.id,
@@ -108,7 +108,7 @@ async function rewriteMembership(paths, sessionId, targetWorkspaceId, targetPath
   const target = table[targetWorkspaceId];
   target.sessionIds = [...(target.sessionIds ?? []), sessionId];
   target.updatedAt = new Date().toISOString();
-  if (typeof target.path !== 'string' || target.path === '') target.path = targetPath;
+  if (Number(doc.unit?.version) < 3 && (typeof target.path !== 'string' || target.path === '')) target.path = targetPath;
 
   const temporary = `${file}.${String(process.pid)}.tmp`;
   await fsp.writeFile(temporary, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
@@ -147,7 +147,9 @@ export async function moveSession(deps, sessionId, targetWorkspaceId) {
   if (sourceFile === null) throw failure('move-empty', '该会话没有可移动的日志。');
 
   const parsed = await readSessionFile(sourceFile);
-  const toCwd = target.path;
+  const targetInfo = workspaceSnapshot(target, registry);
+  const toCwd = targetInfo?.path ?? target.path;
+  if (typeof toCwd !== 'string' || toCwd === '') throw failure('move-target-missing', '目标工作区没有可用的主目录。');
   const alreadyThere = samePath(parsed.header.cwd ?? '', toCwd);
 
   let targetDir = sourceDir;

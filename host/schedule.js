@@ -142,6 +142,7 @@ async function planRestart(record, context) {
   const archiveChanged = Number(record?.summary?.archive?.changed) || 0;
   const viewChanged = Number(record?.summary?.view?.changed) || 0;
   const workspaceOrderChanged = Number(record?.summary?.workspace?.orderChanged) || 0;
+  const workspaceRepaired = (Number(record?.summary?.workspace?.repaired) || 0) + (Number(record?.summary?.workspace?.converted) || 0);
   const view = viewChanged > 0 && record?.summary?.view?.view !== null && typeof record?.summary?.view?.view === 'object'
     ? record.summary.view.view
     : null;
@@ -165,7 +166,7 @@ async function planRestart(record, context) {
   // Any visible structural change is applied by restarting the app; the page
   // is never reloaded on its own.
   if (pulled <= 0 && repaired <= 0 && archiveChanged <= 0 && viewChanged <= 0
-    && workspaceOrderChanged <= 0 && !configChanged) return null;
+    && workspaceOrderChanged <= 0 && workspaceRepaired <= 0 && !configChanged) return null;
   const busy = (agents?.list?.() ?? []).some((agent) => agent?.status === 'running');
   if (busy) {
     trace(`restart skipped: a session is running (${String(pulled)} new)`);
@@ -185,7 +186,7 @@ async function planRestart(record, context) {
     trace(`restart skipped: only ${String(Math.round((Date.now() - last) / 1000))}s since the last one`);
     return null;
   }
-  return { pulled, repaired, archiveChanged, viewChanged, workspaceOrderChanged, view, configChanged, configSig, configSeenFile, marker };
+  return { pulled, repaired, archiveChanged, viewChanged, workspaceOrderChanged, workspaceRepaired, view, configChanged, configSig, configSeenFile, marker };
 }
 
 async function applyRestart(plan, context) {
@@ -205,7 +206,7 @@ async function applyRestart(plan, context) {
   } catch {
     // A missing marker only means the next run may restart sooner.
   }
-  trace(`restarting for ${String(plan.pulled)} pulled / ${String(plan.repaired)} repaired / ${String(plan.archiveChanged)} archive / ${String(plan.viewChanged)} view / ${String(plan.workspaceOrderChanged)} order / ${String(plan.configChanged ? 1 : 0)} config`);
+  trace(`restarting for ${String(plan.pulled)} pulled / ${String(plan.repaired)} repaired / ${String(plan.archiveChanged)} archive / ${String(plan.viewChanged)} view / ${String(plan.workspaceOrderChanged)} order / ${String(plan.workspaceRepaired)} workspace repair / ${String(plan.configChanged ? 1 : 0)} config`);
   await restartApplication(paths);
   return true;
 }

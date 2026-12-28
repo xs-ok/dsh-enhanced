@@ -161,12 +161,30 @@ export async function runEnvironmentCheck(deps) {
     const unitVersion = Number(workspaceDoc.unit?.version);
     const table = workspaceDoc.tables?.workspaces;
     const records = table !== null && typeof table === 'object' ? Object.values(table) : [];
-    const badPaths = records.filter((record) => typeof record?.path !== 'string' || record.path === '').length;
+    const environments = workspaceDoc.tables?.environments !== null && typeof workspaceDoc.tables?.environments === 'object'
+      ? workspaceDoc.tables.environments
+      : {};
+    let bad = 0;
+    let detail = '';
+    if (unitVersion >= 3) {
+      bad = records.filter((record) => {
+        if (record === null || typeof record !== 'object') return true;
+        if (typeof record.defaultEnvironmentId !== 'string' || record.defaultEnvironmentId === '') return true;
+        const environment = environments[record.defaultEnvironmentId];
+        if (environment === null || typeof environment !== 'object' || !Array.isArray(environment.resources)) return true;
+        if (environment.resources.length === 0) return true;
+        return environment.resources.some((resource) => resource?.kind !== 'dir' || typeof resource?.path !== 'string' || resource.path === '');
+      }).length;
+      detail = `版本 ${String(unitVersion)}，分组 ${String(records.length)} 个，环境 ${String(Object.keys(environments).length)} 个${bad > 0 ? `，其中 ${String(bad)} 个分组缺少有效环境` : ''}`;
+    } else {
+      bad = records.filter((record) => typeof record?.path !== 'string' || record.path === '').length;
+      detail = `版本 ${String(unitVersion)}，分组 ${String(records.length)} 个${bad > 0 ? `，其中 ${String(bad)} 个 path 非法` : ''}`;
+    }
     checks.push(check(
       'format:workspace',
       'workspace.json 结构',
-      records.length > 0 && badPaths === 0 && Number.isFinite(unitVersion),
-      `版本 ${String(unitVersion)}，分组 ${String(records.length)} 个${badPaths > 0 ? `，其中 ${String(badPaths)} 个 path 非法` : ''}`,
+      records.length > 0 && bad === 0 && Number.isFinite(unitVersion),
+      detail,
     ));
   }
 

@@ -219,13 +219,22 @@ export async function writeSettings(paths, patch) {
 }
 
 /** Plain-data snapshot of one workspace entity, tolerating a missing registry. */
-export function workspaceSnapshot(workspace) {
+export function workspaceSnapshot(workspace, registry) {
   if (workspace === undefined || workspace === null) return undefined;
   try {
+    let mainPath = typeof workspace.path === 'string' ? workspace.path : '';
+    if (mainPath === '' && typeof workspace.defaultEnvironmentId === 'string') {
+      try {
+        const environments = registry?.environments ?? registry?.get?.('environments');
+        if (typeof environments?.mainDirectory === 'function') mainPath = environments.mainDirectory(workspace.defaultEnvironmentId);
+      } catch {
+        mainPath = '';
+      }
+    }
     return {
       id: workspace.id,
-      title: typeof workspace.title === 'string' && workspace.title.trim() !== '' ? workspace.title : workspace.path,
-      path: workspace.path,
+      title: typeof workspace.title === 'string' && workspace.title.trim() !== '' ? workspace.title : (mainPath || workspace.id),
+      path: mainPath,
       sessionIds: Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [],
     };
   } catch {
@@ -238,7 +247,7 @@ export function findOwningWorkspace(registry, sessionId) {
   if (registry === undefined) return undefined;
   try {
     for (const workspace of registry.list()) {
-      const snapshot = workspaceSnapshot(workspace);
+      const snapshot = workspaceSnapshot(workspace, registry);
       if (snapshot !== undefined && snapshot.sessionIds.includes(sessionId)) return workspace;
     }
   } catch {
@@ -392,7 +401,7 @@ export async function deleteSession(deps, sessionId, options = {}) {
   if (sessionDir === undefined) throw failure('session-dir-missing', '找不到该会话的本机目录。');
 
   const workspace = findOwningWorkspace(registry, sessionId);
-  const workspaceInfo = workspaceSnapshot(workspace);
+  const workspaceInfo = workspaceSnapshot(workspace, registry);
   const ordered = workspaceInfo?.sessionIds ?? [];
   const at = ordered.indexOf(sessionId);
   const position = at < 0

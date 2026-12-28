@@ -13,6 +13,7 @@ import os from 'node:os';
 import { runSyncJs } from './engine/index.js';
 import { syncTrash } from './trashsync.js';
 import { measureMirror, pullMirror, pullMirrorFast, pushMirror } from './mirror.js';
+import { appVersion } from './envcheck.js';
 
 const TAIL_LINES = 400;
 const HISTORY_CAP = 1000;
@@ -185,6 +186,8 @@ function logLines(summary, transport, titleMap = new Map(), viewSyncEnabled = fa
   const titles = Number(summary.titleMerge?.updated) || 0;
   const localGroups = Number(summary.workspace?.local) || 0;
   const sharedGroups = Number(summary.workspace?.shared) || 0;
+  const workspaceRepaired = Number(summary.workspace?.repaired) || 0;
+  const workspaceConverted = Number(summary.workspace?.converted) || 0;
 
   const entries = [];
   const push = (line, files) => entries.push({ line, files: Array.isArray(files) ? files.slice(0, 300) : [] });
@@ -205,7 +208,7 @@ function logLines(summary, transport, titleMap = new Map(), viewSyncEnabled = fa
     ? '配置附件：双端一致，无更新'
     : `配置附件：更新配置 ${counts(configCopied)} 个、附件 ${counts(attachCopied)} 个`,
   (summary.configDetails ?? []).map((item) => `${item.action === 'push' ? '上云' : '下载'}：${item.rel}`));
-  push(`工作区：本机 ${counts(localGroups)} 个、云端 ${counts(sharedGroups)} 个${titles > 0 ? `，对齐会话标题 ${counts(titles)} 个` : ''}`);
+  push(`工作区：本机 ${counts(localGroups)} 个、云端 ${counts(sharedGroups)} 个${titles > 0 ? `，对齐会话标题 ${counts(titles)} 个` : ''}${workspaceRepaired > 0 ? `，恢复分组 ${counts(workspaceRepaired)} 个` : ''}${workspaceConverted > 0 ? '，分组结构已升级到 0.4' : ''}`);
   if (viewSyncEnabled) {
     const viewUploaded = Number(summary.view?.uploaded) || 0;
     const viewChanged = Number(summary.view?.changed) || 0;
@@ -388,6 +391,7 @@ async function runSyncInner(deps, options, startedAt) {
 
   let summary;
   try {
+    const runtime = await appVersion().catch(() => ({ version: null }));
     summary = await runSyncJs({
       dshHome: paths.home,
       syncDir: target.syncDir,
@@ -397,6 +401,7 @@ async function runSyncInner(deps, options, startedAt) {
       apply: !probe,
       now: startedAt,
       skipAttachments: settings.syncSkipAttachments === true,
+      runtimeVersion: runtime.version ?? '',
       // Only the client localStorage view options are gated here; workspace
       // ordering lives in workspace.json and always syncs in the workspace step.
       view: settings.syncViewEnabled === true ? (options.view ?? null) : null,

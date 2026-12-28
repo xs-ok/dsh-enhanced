@@ -1597,13 +1597,14 @@ function syncRestartState(summary) {
   const archiveChanged = Number(summary?.archive?.changed) || 0;
   const viewChanged = Number(summary?.view?.changed) || 0;
   const workspaceOrderChanged = Number(summary?.workspace?.orderChanged) || 0;
+  const workspaceRepaired = (Number(summary?.workspace?.repaired) || 0) + (Number(summary?.workspace?.converted) || 0);
   const configChanged = checkConfigRestart(summary);
   const viewPayload = viewChanged > 0 && summary?.view?.view !== null && summary?.view?.view !== undefined
     ? summary.view.view
     : null;
   return {
     viewPayload,
-    restartNeeded: pulled > 0 || repaired > 0 || archiveChanged > 0 || viewChanged > 0 || workspaceOrderChanged > 0 || configChanged,
+    restartNeeded: pulled > 0 || repaired > 0 || archiveChanged > 0 || viewChanged > 0 || workspaceOrderChanged > 0 || workspaceRepaired > 0 || configChanged,
   };
 }
 

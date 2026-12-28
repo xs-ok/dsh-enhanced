@@ -52,6 +52,19 @@ function validWorkspaceDoc(doc) {
   if (doc === null || typeof doc !== 'object') return false;
   const table = doc.tables?.workspaces;
   if (table === null || typeof table !== 'object') return false;
+  if (Number(doc.unit?.version) >= 3) {
+    const environments = doc.tables?.environments;
+    if (environments === null || typeof environments !== 'object') return false;
+    return Object.values(table).every((record) => {
+      if (record === null || typeof record !== 'object') return false;
+      if (typeof record.title !== 'string' || typeof record.defaultEnvironmentId !== 'string') return false;
+      if (!Array.isArray(record.sessionIds)) return false;
+      const environment = environments[record.defaultEnvironmentId];
+      if (environment === null || typeof environment !== 'object' || !Array.isArray(environment.resources)) return false;
+      if (environment.resources.length === 0) return false;
+      return environment.resources.every((resource) => resource?.kind === 'dir' && typeof resource?.path === 'string' && resource.path !== '');
+    });
+  }
   return Object.values(table).every((record) => typeof record?.path === 'string' && record.path !== '');
 }
 
@@ -111,6 +124,7 @@ async function runSyncJsInner(deps) {
     now = Date.now(),
     failPhase,
     view = null,
+    runtimeVersion = '',
   } = deps;
 
   const startedAt = new Date(now).toISOString();
@@ -206,10 +220,25 @@ async function runSyncJsInner(deps) {
     archive = await step('archive', () => syncArchiveState({ stateDir, machineId, localArchived: archivedBefore, apply }));
     const tombstones = await tombstoneIds(stateDir);
 
+    const sessionCwdsForRepair = async () => {
+      const map = new Map();
+      for (const [id, entry] of await scanSessions(localSessions)) {
+        try {
+          const parsed = await readSessionFile(entry.file);
+          if (typeof parsed.header.cwd === 'string' && parsed.header.cwd !== '') map.set(id, parsed.header.cwd);
+        } catch {
+          // A broken session file cannot identify its workspace.
+        }
+      }
+      return map;
+    };
+
     workspace = await step('workspace', () => mergeWorkspaceFiles({
       localFile: path.join(dshHome, 'storages', 'workspace.json'),
       sharedFile: path.join(sharedConfig, 'storages', 'workspace.json'),
       tombstones,
+      runtimeVersion,
+      sessionCwds: sessionCwdsForRepair,
       resolvePath: async (value) => (await resolveCwd(value)).path,
       // Lazy session lookup: only paid when a merge finds duplicate memberships.
       sessionCwd: async (id) => {
@@ -321,7 +350,7 @@ async function runSyncJsInner(deps) {
       configDetails: config.details ?? [],
       attachments: { copied: attachments.pushed + attachments.pulled, skipped: attachments.skipped },
       prune: { quarantined: prune.quarantined, hardDeleted: prune.hardDeleted, sharedDeleted: prune.sharedDeleted, kept: prune.kept, throttled: prune.throttled, quarantinePurged: prune.quarantinePurged ?? 0 },
-      workspace: { local: Object.keys(workspace.local?.tables?.workspaces ?? {}).length, shared: Object.keys(workspace.shared?.tables?.workspaces ?? {}).length, skipped: workspace.skipped ?? null, error: workspace.error ?? null, orderChanged: workspace.orderChanged === true ? 1 : 0 },
+      workspace: { local: Object.keys(workspace.local?.tables?.workspaces ?? {}).length, shared: Object.keys(workspace.shared?.tables?.workspaces ?? {}).length, skipped: workspace.skipped ?? null, error: workspace.error ?? null, orderChanged: workspace.orderChanged === true ? 1 : 0, repaired: workspace.repaired ?? 0, converted: workspace.converted ?? 0 },
       titleMerge: projcache,
       blankGuard: { skipped: sessions.blankGuard?.skipped ?? 0, repaired: (sessions.blankGuard?.repaired ?? 0) + (sessions.blankRepaired ?? 0) },
       plugins: pluginList.count,
@@ -357,7 +386,7 @@ async function runSyncJsInner(deps) {
       throttled: prune.throttled,
       quarantinePurged: prune.quarantinePurged ?? 0,
     },
-    workspace: { local: Object.keys(workspace.local?.tables?.workspaces ?? {}).length, shared: Object.keys(workspace.shared?.tables?.workspaces ?? {}).length, skipped: workspace.skipped ?? null, error: workspace.error ?? null, orderChanged: workspace.orderChanged === true ? 1 : 0 },
+    workspace: { local: Object.keys(workspace.local?.tables?.workspaces ?? {}).length, shared: Object.keys(workspace.shared?.tables?.workspaces ?? {}).length, skipped: workspace.skipped ?? null, error: workspace.error ?? null, orderChanged: workspace.orderChanged === true ? 1 : 0, repaired: workspace.repaired ?? 0, converted: workspace.converted ?? 0 },
     titleMerge: projcache,
     blankGuard: { skipped: sessions.blankGuard?.skipped ?? 0, repaired: (sessions.blankGuard?.repaired ?? 0) + (sessions.blankRepaired ?? 0) },
     plugins: pluginList.count,
