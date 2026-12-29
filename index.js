@@ -32,6 +32,7 @@ import { inspectOverride, overwriteCloud, overwriteLocal } from './host/overwrit
 import { moveCandidates, moveSession, readAllEvents } from './host/move.js';
 import { inspectSyncTarget, readSyncHistory, readSyncState, recordOverwrite, resolveSyncTarget, runSync } from './host/sync.js';
 import { installSyncScheduler } from './host/schedule.js';
+import { installPowerKeeper } from './host/power.js';
 import { applyPendingConfig } from './host/engine/pending.js';
 import { appVersion, readEnvRecord, runEnvironmentCheck, writeEnvironmentReport, writeEnvRecord } from './host/envcheck.js';
 import { testConnection } from './host/webdav.js';
@@ -219,7 +220,9 @@ export function apply(ctx, config = {}) {
         return { settings: await readSettings(paths) };
       case 'settings.set': {
         const patch = request?.patch !== null && typeof request.patch === 'object' ? request.patch : {};
-        return { settings: await writeSettings(paths, patch) };
+        const settings = await writeSettings(paths, patch);
+        powerKeeper.applySettings(settings);
+        return { settings };
       }
       case 'session.delete': {
         const sessionId = requireSessionId(request?.sessionId);
@@ -464,6 +467,12 @@ export function apply(ctx, config = {}) {
     applyView: (view) => applyViewToClient(view),
   });
   ctx.effect(() => () => scheduler.dispose(), 'dsh-enhanced: sync scheduler');
+
+  const powerKeeper = installPowerKeeper(ctx, {
+    paths,
+    agents: ctx.get('agents'),
+  });
+  ctx.effect(() => () => powerKeeper.dispose(), 'dsh-enhanced: task sleep guard');
 
   // Archiving changes the shared state, so it asks for a sync like an idle edge
   // does; autoRun keeps the cooldown and schedules the deferred retry.
